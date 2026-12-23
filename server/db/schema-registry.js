@@ -200,7 +200,7 @@ export const REGISTRY = {
     embed:   { services: { table:'services', fk:'service_id', columns:['id','name'] } },
   },
   payments: {
-    read:  { roles: ALL_STAFF, columns: ['id','invoice_id','amount','method','cashier_id','notes','paid_at','created_at','shift_id'] },
+    read:  { roles: ALL_STAFF, columns: ['id','invoice_id','amount','method','cashier_id','notes','paid_at','created_at','shift_id','usd_amount','fx_rate','change_uzs'] },   // USD_PAY_V1
     write: { insert: { roles: [] }, update: { roles: [] }, delete: { roles: [] } },  // written only by the record_payment RPC
     filters: ['id','invoice_id','method','shift_id'],
     embed:   {},
@@ -209,7 +209,7 @@ export const REGISTRY = {
     // Drawer figures (counted / over-short) are sensitive → cashier + admin only,
     // not ALL_STAFF. The cashier workspace reads its own shift via the
     // cash_shift_summary RPC; this raw read backs the Head-cashier overview.
-    read:  { roles: ['admin','cashier'], columns: ['id','cashier_id','branch_id','opening_float','opened_at','closed_at','counted_amount','expected_amount','over_short','status','notes','created_at'] },
+    read:  { roles: ['admin','cashier'], columns: ['id','cashier_id','branch_id','opening_float','opened_at','closed_at','counted_amount','expected_amount','expected_usd','over_short','status','notes','created_at'] },   // USD_PAY_V1
     write: { insert: { roles: [] }, update: { roles: [] }, delete: { roles: [] } },  // written only by the cash-shift RPCs (money)
     filters: ['id','cashier_id','status','branch_id'],
     embed:   { users: { table:'users', fk:'cashier_id', columns:['id','full_name'] } },
@@ -217,7 +217,7 @@ export const REGISTRY = {
   cash_movements: {
     // «Внести»/«Изъять» drawer movements — read backs the cashier «История»
     // feed (CASHIER_HISTORY_ALL_V1); written only by the cash_move RPC (money).
-    read:  { roles: ['admin','cashier'], columns: ['id','shift_id','kind','amount','article','note','created_by','created_at'] },
+    read:  { roles: ['admin','cashier'], columns: ['id','shift_id','kind','amount','currency','article','note','created_by','created_at'] },   // USD_PAY_V1
     write: { insert: { roles: [] }, update: { roles: [] }, delete: { roles: [] } },
     filters: ['id','shift_id','kind'],
     embed:   {},

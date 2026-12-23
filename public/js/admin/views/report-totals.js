@@ -16,8 +16,8 @@
 // НИ С ЧЕМ в кириллице — граница слова здесь строится через \p{L} и флаг u.
 const edge = (w) => `(?<![\\p{L}])${w}(?![\\p{L}])`;
 const NOT_SUMMABLE = new RegExp([
-    '%', 'процент', 'доля', 'ставка', 'средн', 'медиан', 'average', 'возраст', 'номер', 'дата', 'время', '№',
-    edge('avg'), edge('id'), edge('год'), edge('year'), edge('age'), edge('date'), edge('time'),
+    '%', 'курс', 'процент', 'доля', 'ставка', 'средн', 'медиан', 'average', 'возраст', 'номер', 'дата', 'время', '№',
+    edge('avg'), edge('rate'), edge('id'), edge('год'), edge('year'), edge('age'), edge('date'), edge('time'),
 ].join('|'), 'iu');
 
 export function isSummableHeader(label) {

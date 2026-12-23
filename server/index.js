@@ -10,6 +10,7 @@ import { autoCloseStaleShifts } from './services/rpc/cashier.js';   // SHIFT_AUT
 import { startTelegramBot, stopTelegramBot } from './services/telegram/index.js';   // TELEGRAM_BOT_V1
 import { startPartnerBot, stopPartnerBot } from './services/telegram/partner/index.js';   // TELEGRAM_PARTNER_BOT_V1
 import { startDailyReportJob } from './services/telegram/daily-report-job.js';
+import { startRateJob } from './services/fx/rate-job.js';   // FX_RATE_V1
 import { startLisServer, DEFAULT_PORT as LIS_DEFAULT_PORT } from './lis/mllp-server.js';   // LIS_INGEST_V1   // DAILY_REPORT_V1
 import { createApp } from './app.js';
 import { createSiteApp } from './site/app.js';   // WEBSITE_V1
@@ -118,6 +119,11 @@ const server = createApp(db, { license: false }).listen(PORT, '0.0.0.0', (err) =
   // проверка частая, отметка «за какой день слали» лежит в базе, поэтому
   // перезапуск сервера не дублирует отчёт и не теряет день.
   timers.push(startDailyReportJob(db));
+
+  // FX_RATE_V1 — курс доллара OFB раз в час днём, пока нет сегодняшнего.
+  // FX_FETCH=0 выключает (тестовые серверы, клиника без интернета);
+  // владелец выключает и в «Настройки → Курс доллара».
+  if (process.env.FX_FETCH !== '0') timers.push(...startRateJob(db));
 
   // LIS_INGEST_V1 — приём результатов с лабораторных анализаторов (HL7/MLLP).
   //

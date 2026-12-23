@@ -16,8 +16,13 @@ from this repo's GitHub Releases: `server/updater/`, `server/update-cli.js`,
 `scripts/build-bundle.mjs`, `scripts/make-setup.mjs`, `release.config.json`,
 `.github/workflows/release.yml`; runbook `docs/RELEASING.md`. The updater adds
 one outbound network use: it only reads from GitHub and sends version numbers
-and error reasons to the owner's Telegram. It sends no clinic data. Never commit
-tokens, keys or patient data: the repo is public.
+and error reasons to the owner's Telegram. It sends no clinic data. Since
+2026-12-23 (the owner's decision) `server/services/fx/` also reads one public page,
+Orient Finans Bank's exchange rates (`ofb.uz`), for the dollar rate used by dollar
+payments and the cashier reports. It sends nothing about the clinic. It can be
+switched off in Settings → Курс доллара or with `FX_FETCH=0`; tests may never
+reach the network (`scripts/test-safe-ports.mjs` refuses any non-loopback fetch).
+Never commit tokens, keys or patient data: the repo is public.
 
 ## Current status
 - Phase 1 (foundation) DONE: Node/Express/SQLite server with session login,
@@ -42,8 +47,8 @@ offline.
 
 ## Conventions
 - Vanilla HTML/CSS/JS, no framework, no build step.
-- No network/backend dependencies — all data must live locally (exception:
-  `server/updater/`, see Overview).
+- No network/backend dependencies — all data must live locally (exceptions:
+  `server/updater/`, `server/services/fx/`; see Overview).
 - The data folder comes from `getDataDir()` (`server/data-dir.js`), never from a
   path relative to the code: installed, the code runs from `versions\<v>\`.
 - Run locally with: `npm start` → http://localhost:9000

@@ -56,14 +56,14 @@ test('an unknown method is shown raw rather than dropped', () => {
 test('the vocabulary matches what the cashier desk records', () => {
   assert.deepStrictEqual(
     Object.keys(METHOD_RU).sort(),
-    ['acquiring', 'card', 'cash', 'transfer', 'wallet'],
+    ['acquiring', 'card', 'cash', 'transfer', 'usd', 'wallet'],   // USD_PAY_V1 — 'usd' joined (money in, like cash)
     'these are the methods a payment row can carry',
   );
 });
 
 test('only the wallet is excluded from money coming in', () => {
   assert.deepStrictEqual(NON_CASH_INFLOW, ['wallet']);
-  for (const m of ['cash', 'card', 'transfer', 'acquiring']) {
+  for (const m of ['cash', 'card', 'transfer', 'acquiring', 'usd']) {
     assert.strictEqual(countsAsInflow(m), true, m + ' is real money arriving');
   }
   assert.strictEqual(countsAsInflow('wallet'), false, 'already counted when the deposit was taken');

@@ -42,6 +42,10 @@ test('every registered RPC is a function', () => {
 // вообще не был бы замечен. На синхронных обработчиках await — no-op.
 test('every registered RPC is reachable — no handler references an unimported name', async () => {
   const broken = [];
+  // FX_RATE_V1 — fx_fetch_now и telegram_* ходят в сеть: тест не должен.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('сеть в тесте отключена'); };
+  try {
   for (const name of Object.keys(RPC)) {
     const db = seed();   // a fresh db per handler: some of them write
     try {
@@ -57,6 +61,7 @@ test('every registered RPC is reachable — no handler references an unimported 
       db.close();
     }
   }
+  } finally { globalThis.fetch = realFetch; }
   assert.deepEqual(broken, [], 'RPCs registered but not wired up:\n' + broken.join('\n'));
 });
 

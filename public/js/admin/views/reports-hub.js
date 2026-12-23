@@ -14,8 +14,11 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, PageHead } from '../ui.js';
+import { tr } from '../i18n.js';
+const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));   // строки с числами: ключ с {n}
 import { reportTotals } from './report-totals.js?v=rt1';   // REPORT_TOTALS_V1
 import { COVERAGE_OPTIONS, coverageArg } from './report-coverage.js';   // REPORT_COVERAGE_FILTER_V1
+import { formatUsd } from '../../shared/fx.js?v=fx1';   // USD_PAY_V1 — тот же адрес, что у кассы: один модуль
 
 // Экспортируется, чтобы определения (в т.ч. рисовалку графиков) можно было
 // проверить тестом — страница целиком без DOM не поднимается.
@@ -101,6 +104,21 @@ export const REPORT_DEFS = [
         rpc:   'cashier_report',
         exports: true,
         render: (el, data, st) => renderCashierReport(el, data, st ? st.from + '_' + st.to : ''),
+    },
+    // CASHIER_MONTHLY_V1 — касса по дням: курс OFB, приход и расход в сумах (из них
+    // в долларах), итог в сумах и в долларах по курсу дня. Табличный отчёт: строку
+    // «Итого» и Excel даёт общая таблица; «Курс» в итог не складывается.
+    {
+        kind:  'cashier_monthly',
+        icon:  'Calendar',
+        title: 'Касса за месяц',
+        desc:  'По дням: курс доллара OFB, приход и расход в сумах (из них в долларах), итог в сумах и в долларах по курсу дня.',
+        rpc:   'cashier_monthly',
+        // Заметка над таблицей, если сервер нашёл доллары расхода, которым не хватило курса:
+        // в таблице они — только слово «нет курса» в одной колонке, а в суммах их нет.
+        note:  (res) => (res && res.expense_usd_unrated > 0)
+            ? fmt('Без курса: {n} — эти доллары не вошли в суммы в сумах', { n: formatUsd(res.expense_usd_unrated) })
+            : '',
     },
     // TELEGRAM_BROADCAST_V1 — не отчёт в смысле Excel-выгрузки, поэтому у
     // карточки собственный обработчик (`open`), а не общий конструктор
@@ -516,6 +534,13 @@ async function openReportBuilder(rep) {
         }
         const CAP = 300;
         const shown = rows.slice(0, CAP);
+        // Заметка отчёта (rep.note) — над таблицей, на виду.
+        const repNote = typeof rep.note === 'function' ? rep.note(st.result) : '';
+        if (repNote) {
+            previewEl.appendChild(h('div', { style: { margin: '0 0 10px', padding: '9px 12px', borderRadius: '10px',
+                background: 'var(--warn-50, #fffbeb)', border: '1px solid var(--warn-200, #f2d9a6)',
+                color: 'var(--warn-800, #8a6116)', fontSize: '12.5px', fontWeight: 700 } }, repNote));
+        }
         previewEl.appendChild(h('div', { class: 'row', style: { alignItems: 'center', gap: '10px', marginBottom: '10px' } },
             h('span', { style: { fontSize: '13px', fontWeight: 700, color: 'var(--ink-900)' } }, `Строк: ${rows.length}`),
             rows.length > CAP ? h('span', { class: 'muted', style: { fontSize: '12px' } },
@@ -1018,7 +1043,9 @@ function ccTrendLine(tr) {
 // платёж на 280 000»), а не читает отчёт целиком.
 const ccrMoney = (n) => Number(n || 0).toLocaleString('ru-RU') + ' UZS';
 
-function ccrTile(label, value, tone) {
+// USD_PAY_V1 — opts.usd: значение в долларах («$100», без «UZS»); opts.note —
+// строка под значением (например «$20 без курса»), видимая, не в подсказке.
+function ccrTile(label, value, tone, opts = {}) {
     const t = {
         in:  { bg: '#eaf7ef', bd: '#c6e9d4', fg: '#1a7a44' },
         out: { bg: '#fdeeee', bd: '#f3cfcf', fg: '#b03a3a' },
@@ -1029,7 +1056,8 @@ function ccrTile(label, value, tone) {
         background: t.bg, border: '1px solid ' + t.bd,
     } },
         h('div', { style: { fontSize: '11px', fontWeight: '700', letterSpacing: '.04em', textTransform: 'uppercase', color: 'var(--ink-500)' } }, label),
-        h('div', { style: { fontSize: '24px', fontWeight: '800', marginTop: '4px', color: t.fg } }, ccrMoney(value)));
+        h('div', { style: { fontSize: '24px', fontWeight: '800', marginTop: '4px', color: t.fg } }, opts.usd ? formatUsd(value) : ccrMoney(value)),
+        opts.note ? h('div', { style: { fontSize: '12px', fontWeight: '700', marginTop: '4px', color: 'var(--warn-700, #b45309)' } }, opts.note) : null);
 }
 
 // Таблица с поиском под каждой колонкой. Отбор идёт в памяти: строки уже
@@ -1048,6 +1076,9 @@ function ccrTable({ title, tone, columns, rows, numericCol, kind, period }) {
     const tbody = h('tbody');
     const countEl = h('span', { class: 'muted', style: { fontSize: '12px', marginLeft: '8px' } });
     const totalEl = h('span', { style: { fontWeight: '700', marginLeft: '6px' } });
+    // USD_PAY_V1 — «$» и «Курс» — числовые колонки (выравнивание справа), но
+    // «Итого» остаётся ТОЛЬКО на numericCol («Сумма»): доллары в сумы не складываются.
+    const NUM = new Set([numericCol, ...columns.map((c, i) => (c === '$' || c === 'Курс') ? i : -1).filter((i) => i >= 0)]);
 
     const visible = () => rows.filter((r) => r.every((cell, i) =>
         !flt[i] || String(cell == null ? '' : cell).toLowerCase().includes(flt[i])));
@@ -1074,11 +1105,15 @@ function ccrTable({ title, tone, columns, rows, numericCol, kind, period }) {
             tbody.appendChild(h('tr', null, ...r.map((cell, i) => h('td', {
                 style: {
                     padding: '8px 10px', fontSize: '12.5px', borderBottom: '1px solid var(--ink-50,#f1f4f5)',
-                    ...(i === numericCol
+                    ...(NUM.has(i)
                         ? { textAlign: 'right', fontWeight: '700', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }
                         : {}),
                 },
-            }, i === numericCol ? Number(cell || 0).toLocaleString('ru-RU') : String(cell == null ? '' : cell)))));
+            }, i === numericCol ? Number(cell || 0).toLocaleString('ru-RU')
+                // «$» и «Курс»: форматируем только настоящее число — пустое
+                // остаётся пустым, «нет курса» остаётся текстом (не «0» и не «NaN»)
+                : (NUM.has(i) && typeof cell === 'number' && Number.isFinite(cell)) ? cell.toLocaleString('ru-RU', { maximumFractionDigits: 2 })
+                : String(cell == null ? '' : cell)))));
         }
 
         const left = vis.length - page.length;
@@ -1139,7 +1174,7 @@ function ccrTable({ title, tone, columns, rows, numericCol, kind, period }) {
             h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
                 h('thead', null,
                     h('tr', null, ...columns.map((c, i) => h('th', {
-                        style: { textAlign: i === numericCol ? 'right' : 'left', padding: '8px 10px', fontSize: '11px',
+                        style: { textAlign: NUM.has(i) ? 'right' : 'left', padding: '8px 10px', fontSize: '11px',
                                  fontWeight: '700', letterSpacing: '.03em', textTransform: 'uppercase',
                                  color: 'var(--ink-500)', borderBottom: '1px solid var(--ink-100)', whiteSpace: 'nowrap' } }, c))),
                     filterRow),
@@ -1156,7 +1191,12 @@ function renderCashierReport(el, d, period) {
     el.appendChild(h('div', { style: { display: 'flex', gap: '14px', flexWrap: 'wrap' } },
         ccrTile('Общий доход', d.kpi.income, 'in'),
         ccrTile('Общий расход', d.kpi.expense, 'out'),
-        ccrTile('Итого (доход − расход)', d.kpi.net, 'net')));
+        ccrTile('Итого (доход − расход)', d.kpi.net, 'net'),
+        // USD_PAY_V1 — сколько из прихода и расхода пришло долларами. Доллары, у
+        // которых не нашлось ни одного курса, в сумы не переведены — их видно.
+        ccrTile('Приход: в т.ч. $', d.kpi.income_usd || 0, 'in', { usd: true }),
+        ccrTile('Расход: в т.ч. $', d.kpi.expense_usd || 0, 'out', { usd: true,
+            note: d.kpi.expense_usd_unrated > 0 ? fmt('{n} без курса', { n: formatUsd(d.kpi.expense_usd_unrated) }) : '' })));
 
     el.appendChild(ccrTable({ title: 'Поступления', tone: 'in', kind: 'income', period: period || '',
         columns: d.income.columns, rows: d.income.rows, numericCol: 5 }));
@@ -1335,3 +1375,5 @@ function ccOperators(rows) {
     }
     return wrap;
 }
+
+export const __test_renderCashierReport = renderCashierReport;   // USD_PAY_V1

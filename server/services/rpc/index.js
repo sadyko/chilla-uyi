@@ -31,6 +31,7 @@ import { setAdmissionDate } from './admission-date.js';   // ADMISSION_DATE_EDIT
 import { deleteService, serviceDeleteCheck, deleteDepartment, departmentDeleteCheck } from './catalog.js';   // SERVICE_DELETE_V1 + DEPARTMENT_CRUD_V1
 import { saveLabResults } from './lab.js';   // LAB_SAVE_BATCH_V1
 import { cashierReport } from './cashier-report.js';   // CASHIER_REPORT_V1
+import { cashierMonthly } from './cashier-monthly.js';   // CASHIER_MONTHLY_V1
 import { custdevBoard, custdevSave, custdevServices } from './custdev.js';   // CUSTDEV_V1
 import { telegramSettingsGet, telegramSettingsSave, telegramTokenClear, telegramTestConnection, telegramLinksList, telegramLinkRevoke, telegramDeliveriesList, telegramStats, telegramBroadcastPreview, telegramBroadcastSend, telegramBroadcastStatus, telegramBroadcastHistory, telegramPushSend, telegramPushHistory, telegramChatsList, telegramChatMessages, telegramChatSend, telegramChatSendFile, telegramChatUnread, telegramFolderSave, telegramFolderSetChat, telegramChatLink } from './telegram.js';   // TELEGRAM_BOT_V1 / TELEGRAM_BROADCAST_V1 / TELEGRAM_CHAT_V1
 import { navVisibilityGet, navVisibilitySave } from './nav-visibility.js';   // NAV_VISIBILITY_V1
@@ -41,6 +42,7 @@ import { salesKpiReport } from './sales-kpi.js';   // SALES_KPI_V1 — KPI ме�
 import { fundCaseDelete, fundCaseRestore, fundCaseDeletedList } from './fund-case-delete.js';   // FUND_CASE_DELETE_V1
 import { medrepBoard, medrepAssignDoctor, medrepDoctorActivity, medrepDoctorDetail, medrepInternalReferrals, medrepDoctorStatement } from './medreps.js';   // MEDREPS_V1
 import { partnerBotGet, partnerBotSave, partnerBotTest, partnerBotLinkRevoke } from './partner-bot.js';   // TELEGRAM_PARTNER_BOT_V1
+import { fxRateFor, fxRatesList, fxRateSet, fxFetchNow, fxSettingsSave } from './fx-rates.js';   // FX_RATE_V1
 
 export const RPC = {
   get_clinic_by_slug:       (db, args, user) => getClinicBySlug(db, args, user),
@@ -201,11 +203,19 @@ export const RPC = {
   // CASHIER_REPORT_V1 — «Отчёт кассира»: приход, расход и итог за ПЕРИОД
   // (в отличие от X-отчёта смены, который смотрит на одну смену).
   cashier_report:                 reportGuard(cashierReport),   // REPORT_ACCESS_V1
+  cashier_monthly:                reportGuard(cashierMonthly),   // CASHIER_MONTHLY_V1
+  // FX_RATE_V1 — курс доллара OFB. fx_fetch_now асинхронный (ходит на ofb.uz),
+  // routes/rpc.js ждёт промис так же, как telegram_test_connection.
+  fx_rate_for:                    (db, args, user) => fxRateFor(db, args, user),
+  fx_rates_list:                  (db, args, user) => fxRatesList(db, args, user),
+  fx_rate_set:                    (db, args, user) => fxRateSet(db, args, user),
+  fx_fetch_now:                   (db, args, user) => fxFetchNow(db, args, user),
+  fx_settings_save:               (db, args, user) => fxSettingsSave(db, args, user),
 
   // TELEGRAM_BOT_V1 — раздел «Telegram-бот» в настройках: токен, режимы
   // выдачи, проверка связи. Только admin; сам токен наружу не отдаётся.
-  // telegram_test_connection — ЕДИНСТВЕННЫЙ асинхронный RPC (ходит в
-  // api.telegram.org), ради него routes/rpc.js ждёт промис.
+  // telegram_test_connection ходит в api.telegram.org — асинхронный RPC
+  // (как и некоторые другие); routes/rpc.js ждёт промис.
   telegram_settings_get:          (db, args, user) => telegramSettingsGet(db, args, user),
   telegram_settings_save:         (db, args, user) => telegramSettingsSave(db, args, user),
   telegram_token_clear:           (db, args, user) => telegramTokenClear(db, args, user),

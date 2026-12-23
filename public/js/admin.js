@@ -41,20 +41,20 @@ import { renderRegistration } from './admin/views/registration.js?v=sep04c';
 import { renderRoomCalendar } from './admin/views/room-calendar.js?v=aug17e';   // RESCAL_WIRE_V1 — «Календарь записи» (legacy Scheduling retired)
 import { renderConsultation }     from './admin/views/consultation.js?v=cov1';
 import { renderServiceWorkspace } from './admin/views/service-workspace.js?v=aug17e';
-import { renderPatientCard }  from './admin/views/patient-card.js?v=depacc1';   // PATIENT_CARD_DESIGN_V2 + SVC_ROW_ACTIONS_V1 (?v must match service-workspace.js)
+import { renderPatientCard }  from './admin/views/patient-card.js?v=depacc2';   // PATIENT_CARD_DESIGN_V2 + SVC_ROW_ACTIONS_V1 (?v must match service-workspace.js)
 import { renderPlaceholder }  from './admin/views/placeholder.js';
 import { renderSectionCrud }  from './admin/views/section-crud.js?v=crudphone1';
-import { renderCashier, renderCashierHead } from './admin/views/cashier-desk.js?v=svcrm2';   // CASHIER_DESIGN_V2 + CASHIER_ROW_FIT_V1 — patient cell width, RU status, compact date
+import { renderCashier, renderCashierHead } from './admin/views/cashier-desk.js?v=usdpay4';   // CASHIER_DESIGN_V2 + CASHIER_ROW_FIT_V1 — patient cell width, RU status, compact date
 import { renderReport }       from './admin/views/report.js';
 import { renderLaboratory }   from './admin/views/laboratory.js?v=labacc1';   // LAB_GROUP_V1 — patient-grouped queue + combined worksheet
 import { renderProcedures }   from './admin/views/procedures.js?v=unassigned1';
 import { renderQueue }       from './admin/views/queue.js?v=q6';   // QUEUE_BOARD_V1
 import { renderFunds }        from './admin/views/funds.js?v=fundscroll1';   // FUND_CASES_V1
-import { renderMedreps }      from './admin/views/medreps.js?v=mrep10';   // MEDREPS_V1
+import { renderMedreps }      from './admin/views/medreps.js?v=mrep11';   // MEDREPS_V1
 import { renderCrm }          from './admin/views/crm.js?v=crmwide1';   // CRM_V10 — поиск пациента: телефон (и короткая форма), дата рождения; CRM_SERVICE_FILTER_V1 — рейка категорий (тег поднят, иначе браузер оставит старую копию)
 import { renderDocsArchive }  from './admin/views/docs-archive.js?v=q3one';   // CLINICAL_DOCS_ARCHIVE_V1 — restored after concurrent clobber
 import { renderReports }      from './admin/views/reports.js?v=invstatus1';
-import { renderReportsHub }   from './admin/views/reports-hub.js?v=coverage1';   // REPORTS_HUB_RU_V1 — «Отчёты» card grid + full-screen report builder
+import { renderReportsHub }   from './admin/views/reports-hub.js?v=coverage2';   // REPORTS_HUB_RU_V1 — «Отчёты» card grid + full-screen report builder
 import { renderWardBeds }     from './admin/views/ward-beds.js?v=ahx5';   // INPATIENT_LOCAL_V1 — fresh local ward/bed board (legacy beds.js was cloud-coupled)
 import { renderDoctorRoom }   from './admin/views/doctor-room.js?v=docroom1';   // DOCTOR_ROOM_V1 — Кабинет врача (consultation queue)
 import { renderEmployees }    from './admin/views/employees.js?v=docroom1';   // EMPLOYEE_EDITOR_V3 — per-service rate tables; v11 = RATE_LOAD_V2 (fixed rate survives reopen)
@@ -76,7 +76,7 @@ import { renderPharmacy }    from './admin/views/pharmacy.js?v=ph2';   // PHARMA
 import { renderRequestsInbox } from './admin/views/requests-inbox.js?v=btnright1';
 import { renderPacs }         from './admin/views/pacs.js';
 import { renderInventory }    from './admin/views/inventory.js?v=inv4';   // INVENTORY_UI_V1 — Suppliers/PO/Requisitions/Counts tabs live
-import { renderSettingsHub }  from './admin/views/settings-hub.js?v=mrep2';   // SETTINGS_HUB_V1 — Документы -> rich designer; Пациенты -> settings:patients route
+import { renderSettingsHub }  from './admin/views/settings-hub.js?v=fx1';   // SETTINGS_HUB_V1 — Документы -> rich designer; Пациенты -> settings:patients route
 import { renderPatientDocuments } from './admin/views/patient-documents.js?v=docsmodern1';   // PATIENT_DOCUMENTS_V1
 import { renderDocumentsSettings } from './admin/views/documents-settings.js?v=doc2';   // DOCUMENTS_SETTINGS_V1
 import { renderWebsiteSettings } from './admin/views/website-settings.js?v=web1';   // WEBSITE_ADMIN_V1

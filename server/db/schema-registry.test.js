@@ -322,3 +322,10 @@ test('services.type is filterable, so "the lab services" is one query', () => {
   assert.ok(filterAllowed('services', 'type'), 'type can be filtered on');
   assert.ok(readableColumns('services').includes('type'), 'and it was already readable');
 });
+
+test('USD_PAY_V1: долларовые колонки видны на чтение', () => {
+  assert.ok(canRead('payments', 'cashier'));
+  for (const c of ['usd_amount', 'fx_rate', 'change_uzs']) assert.ok(tableEntry('payments').read.columns.includes(c), c);
+  assert.ok(tableEntry('cash_movements').read.columns.includes('currency'));
+  assert.ok(tableEntry('cash_shifts').read.columns.includes('expected_usd'));
+});

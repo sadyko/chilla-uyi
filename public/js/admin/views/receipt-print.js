@@ -75,7 +75,10 @@ export async function loadInvoiceQueue(supabase, invoiceId, itemIds = null) {
     }
 }
 
-const METHOD_RU = { cash: 'Наличные', card: 'Карта', transfer: 'Перевод', acquiring: 'Эквайринг' };
+// Подписи способов — из общего модуля (там и «Доллары», и «Кошелёк»): своя копия
+// без 'usd' печатала на перепечатанном чеке «usd». Те же URL, что у касссы — один экземпляр.
+import { METHOD_RU } from '../../shared/payment-methods.js?v=wc1';
+import { usdPaymentsNote } from '../../shared/fx.js?v=fx1';   // USD_PAY_V1
 const GENDER_RU = { male: 'Мужской', female: 'Женский', other: '—' };
 
 function dobAge(iso) {
@@ -178,7 +181,8 @@ export async function printInvoiceCheck({ supabase, printableSheet, invoiceId, c
 
     const { data: pat } = await supabase.from('patients')
         .select('full_name, mrn, date_of_birth, gender').eq('id', inv.patient_id).single();
-    const { data: pays } = await supabase.from('payments').select('method').eq('invoice_id', inv.id);
+    const { data: pays } = await supabase.from('payments')
+        .select('method, amount, usd_amount, fx_rate, change_uzs').eq('invoice_id', inv.id);   // USD_PAY_V1
     const method = (pays && pays.length) ? pays[0].method : 'cash';
 
     // RECEIPT_DOB_PERFORMER_V1 — кто оказал услугу. Тем же запросом, что и
@@ -233,6 +237,9 @@ export async function printInvoiceCheck({ supabase, printableSheet, invoiceId, c
             queue: g.ticket ? [{ service: '', label: g.ticket.label, number: g.ticket.number, key: g.ticket.key }] : [],
         };
     });
+    // USD_PAY_V1 — как при первой печати: строка про доллары — на первом чеке, один раз.
+    const usdNote = usdPaymentsNote(pays, METHOD_RU);
+    if (usdNote && perTicket.length) perTicket[0].payMethod = usdNote;
     printableSheet({ type: 'fiscal', idLine: inv.invoice_number || String(inv.id), dataList: perTicket });
     return { ok: true };
 }

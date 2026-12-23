@@ -16,18 +16,22 @@
 // (rpc/deposits.js), выручкой депозит не становится.
 
 import { supabase } from '../../supabase.js';
+import { tr } from '../i18n.js';
+// USD_PAY_V1_I18N — строки с числами: ключ с {n}, как у bed-bookings.js и license-guard.js.
+const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));
 import { h, Icon, clear, toast, Tag, StatusTag, Avatar, field, fmtDateTime, initials, avColor } from '../ui.js';
 import { printableSheet } from './doc-settings.js?v=sep04cut';
 import { moneyField as moneyfy, moneyFieldValue as moneyVal } from '../../shared/money-field.js?v=mf1';   // MONEY_INPUT_V2
 import { moneyReceived } from '../../shared/cashier-print.js?v=cp1';   // CASHIER_NO_UNPAID_PRINT_V1
 import { depositChipAgg, CHIP_NOTE } from './deposit-chip.js?v=dc1';               // DEPOSIT_VISIBLE_V1
-import { performersByItem, ticketByItemFrom, groupItemsByTicket, groupTotal, ticketsFor } from './receipt-print.js?v=rp4';   // INVOICE_QUEUE_V1 — тот же сбор талонов, что у чека   // CASH_CHECK_PRINT_V1 — бланк «Кассовый чек» из Настройки → Документы
+import { performersByItem, ticketByItemFrom, groupItemsByTicket, groupTotal, ticketsFor } from './receipt-print.js?v=rp5';   // INVOICE_QUEUE_V1 — тот же сбор талонов, что у чека   // CASH_CHECK_PRINT_V1 — бланк «Кассовый чек» из Настройки → Документы
 
 // WALLET_CAP_V1 — потолок списания с депозита; правило общее с тестами и с
 // сервером, который тот же предел проверяет ещё раз (billing.js).
 import { clampWalletAmount, walletCap } from '../../shared/payment-methods.js?v=wc1';
+import { parseRate, parseUsd, usdValue, payPlan, formatUsd, formatRate, usdPaymentsNote } from '../../shared/fx.js?v=fx1';   // USD_PAY_V1
 
-const METHOD_RU = { cash: 'Наличные', card: 'Карта', transfer: 'Перевод', acquiring: 'Эквайринг' };
+const METHOD_RU = { cash: 'Наличные', card: 'Карта', transfer: 'Перевод', acquiring: 'Эквайринг', usd: 'Доллары' };   // USD_PAY_V1
 // DEPOSIT_METHOD_BY_CASHIER_V1 — у ДЕПОЗИТА три способа, а не четыре: их берут
 // у окошка. METHOD_RU выше шире, потому что описывает ещё и старые платежи, где
 // «Перевод» встречается. Живёт на уровне модуля — окно приёма (ниже) вне
@@ -55,7 +59,8 @@ function fmtDobAge(iso) {
     return (age >= 0 && age < 130) ? `${date} · ${age} г.` : date;
 }
 
-async function printFiscalCheck(inv, paidAmt, method) {
+// USD_PAY_V1 — payNote: строка про доллары («Получено $100 по курсу …») вместо названия способа.
+async function printFiscalCheck(inv, paidAmt, method, payNote = '') {
     try {
         const { data: items } = await supabase.from('invoice_items')
             .select('id, description, quantity, unit_price, total').eq('invoice_id', inv.id);
@@ -116,6 +121,9 @@ async function printFiscalCheck(inv, paidAmt, method) {
             const disc = discShares[i];
             return {
                 ...head,
+                // USD_PAY_V1 — строка про доллары печатается ОДИН раз, на первом чеке:
+                // на каждом талоне она повторяла бы одну и ту же выдачу денег.
+                ...(i === 0 && payNote ? { payMethod: payNote } : {}),
                 // Номер чека = номер счёта · порядковый, чтобы каждый чек был
                 // различим, но прослеживался к своему счёту.
                 docNo: (inv.invoice_number || String(inv.id)) + '-' + (i + 1),
@@ -130,7 +138,7 @@ async function printFiscalCheck(inv, paidAmt, method) {
             };
         });
         printableSheet({ type: 'fiscal', idLine: inv.invoice_number || String(inv.id),
-            dataList: perTicket.length ? perTicket : [{ ...head, docNo: inv.invoice_number || String(inv.id),
+            dataList: perTicket.length ? perTicket : [{ ...head, ...(payNote ? { payMethod: payNote } : {}), docNo: inv.invoice_number || String(inv.id),
                 items: [], subtotal: inv.subtotal, discount: inv.discount_amount, total: inv.total_amount, paid: paidAmt, queue }] });
     } catch (e) { console.warn('[cashier] check print:', e && e.message); }
 }
@@ -173,6 +181,18 @@ function splitDiscount(items, discount) {
     return shares;
 }
 
+// USD_PAY_V1 — «Печать чека» по уже оплаченному счёту. Ответа сервера об оплате у
+// перепечатки нет, поэтому строка про доллары собирается из записанных платежей.
+async function reprintCheck(inv) {
+    let note = '';
+    try {
+        const { data } = await supabase.from('payments')
+            .select('method, amount, usd_amount, fx_rate, change_uzs').eq('invoice_id', inv.id);
+        note = usdPaymentsNote(data, METHOD_RU);
+    } catch (e) { /* без строки про доллары чек остаётся прежним */ }
+    return printFiscalCheck(inv, inv.paid_amount, (inv.methods || '').split(',')[0] || 'cash', note);
+}
+
 function fmtPrice(n) {
     const v = Math.round(Number(n) || 0);
     const sign = v < 0 ? '-' : '';
@@ -213,6 +233,7 @@ const state = {
     // CASHIER_DAY_VIEW_V1 — какой день показан. null = сегодня, обычная касса.
     day: null,
     historical: false,
+    drawerUzs: null,   // USD_PAY_V1 — сумов в кассе по учёту (окно оплаты предупреждает о нехватке на сдачу)
 };
 
 // Локальная дата 'YYYY-MM-DD' — не toISOString(), тот вернул бы UTC и вечером
@@ -249,7 +270,9 @@ async function paint(root) {
         return;
     }
 
-    if (!summary || !summary.shift) { root.appendChild(openShiftCard(root)); return; }
+    if (!summary || !summary.shift) { state.drawerUzs = null; root.appendChild(openShiftCard(root)); return; }
+    // USD_PAY_V1 — обновляется после каждой оплаты: paint() идёт следом за ней.
+    state.drawerUzs = Number.isFinite(Number(summary.expected_drawer)) ? Number(summary.expected_drawer) : null;
 
     root.appendChild(shiftBanner(root, summary));
     root.appendChild(kpiTiles(summary));
@@ -407,7 +430,7 @@ function kpiTiles(summary) {
     const { shift, totals } = summary;
     const cashIn = (totals.cash || 0) + (summary.cash_in || 0);
 
-    const tile = (icon, iconColor, tint, label, value, sub) => h('div', {
+    const tile = (icon, iconColor, tint, label, value, sub, unit = 'UZS') => h('div', {
         style: {
             background: tint || 'var(--white, #fff)', border: '1px solid var(--ink-100)',
             borderRadius: '14px', padding: '14px 16px', minWidth: 0,
@@ -423,7 +446,7 @@ function kpiTiles(summary) {
         h('div', { class: 'muted', style: { fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' } }, label),
         h('div', { style: { marginTop: '4px', display: 'flex', alignItems: 'baseline', gap: '5px' } },
             h('span', { class: 'num', style: { fontSize: '19px', fontWeight: 800, color: 'var(--ink-900)', fontVariantNumeric: 'tabular-nums' } }, value),
-            h('span', { class: 'muted', style: { fontSize: '10.5px', fontWeight: 700 } }, 'UZS'),
+            unit ? h('span', { class: 'muted', style: { fontSize: '10.5px', fontWeight: 700 } }, unit) : null,   // USD_PAY_V1 — у плитки долларов единицы нет: «$» уже в числе
         ),
         sub ? h('div', { class: 'muted', style: { fontSize: '11px', marginTop: '2px' } }, sub) : null,
     );
@@ -439,20 +462,52 @@ function kpiTiles(summary) {
         tile('Plus',     'var(--ok-600, #16a34a)',  'var(--ok-50, #ecfdf5)',  'Приход наличных',  fmtPrice(cashIn)),
         tile('ID',       '#4f46e5',         '#eef2ff', 'Оплата картой',    fmtPrice(totals.card)),
         tile('Activity', '#2563eb',         '#eff6ff', 'Эквайринг',        fmtPrice(totals.acquiring || 0)),
-        tile('ArrowUp',  '#dc2626',         '#fef2f2', 'Расход наличных',  fmtPrice(summary.cash_out)),
+        // USD_PAY_V1 — сдача сумами с долларов уходит из ящика, но не «расход»: строкой, чтобы плитки сходились
+        tile('ArrowUp',  '#dc2626',         '#fef2f2', 'Расход наличных',  fmtPrice(summary.cash_out), summary.change_uzs > 0 ? fmt('+ сдача с долларов {n}', { n: fmtPrice(summary.change_uzs) }) : null),
         tile('Wallet',   '#2563eb',         '#eff6ff', 'Остаток наличных', fmtPrice(summary.expected_drawer)),
+        tile('Coins',    '#047857',         'var(--ok-50, #ecfdf5)', 'Доллары в кассе', formatUsd(summary.expected_usd || 0), null, ''),   // USD_PAY_V1
     );
 }
 
 // ---- Внести / Изъять ----------------------------------------------------------
 function moveModal(root, kind) {
     const isIn = kind === 'in';
-    const amtInp = moneyfy(h('input', { type: 'number', min: '0', step: '1', value: '' }));
+    const rawInp = h('input', { type: 'number', min: '0', step: '1', value: '' });
+    // USD_PAY_V1 — валюта движения: сум | $ (доллары — купюры, целым числом)
+    let currency = 'UZS';
+    // Денежное поле молча выбрасывает «.» и «,»: «10,5» стало бы $105 — в десять раз
+    // больше. Поэтому в долларах разделитель очищает поле СРАЗУ и говорит почему.
+    // Слушатель стоит до moneyfy: он видит сырой текст до того, как поле его сотрёт.
+    // Никакого скрытого состояния: что на экране, то и уйдёт.
+    rawInp.addEventListener('input', () => {
+        if (currency === 'USD' && /[.,]/.test(rawInp.value)) {
+            rawInp.value = '';
+            toast(tr('Доллары — целым числом.'), 'fail');
+        }
+    });
+    const amtInp = moneyfy(rawInp);
     const artSel = h('select', null, ...(isIn ? CASH_IN_ARTICLES : CASH_OUT_ARTICLES).map(a => h('option', { value: a }, a)));
     const noteInp = h('input', { type: 'text', placeholder: 'Комментарий (необязательно)' });
+    // Подпись — в своём <span>: label.children[0] в браузере — уже звёздочка «*»
+    // (текстовые узлы в children не входят), и «$» переписывал бы её.
+    const amtLabelText = h('span', null, 'Сумма');   // подпись меняется вместе с валютой
+    const amtField = field(amtLabelText, amtInp, { required: true });
+    const paintCur = (b, on) => { b.style.border = on ? '2px solid var(--primary-500)' : '1px solid var(--ink-200)'; b.style.background = on ? 'var(--primary-50, #f2faf8)' : 'var(--white, #fff)'; };
+    const curBtns = [['UZS', 'сум'], ['USD', '$']].map(([v, l]) => [v, h('button', {
+        type: 'button',
+        style: { flex: '1', cursor: 'pointer', fontFamily: 'inherit', fontWeight: '700', fontSize: '12.5px', padding: '8px 4px', borderRadius: '9px' },
+        onclick: () => {
+            if (currency !== v) { amtInp.value = ''; }   // сумма в другой валюте — другая сумма: не переезжает («1.000» сум не станет $1000)
+            currency = v;
+            amtLabelText.textContent = tr(currency === 'USD' ? 'Сумма, $' : 'Сумма');
+            curBtns.forEach(([vv, bb]) => paintCur(bb, vv === currency));
+        },
+    }, l)]);
+    curBtns.forEach(([v, b]) => paintCur(b, v === currency));
     modal(isIn ? 'Внести наличные' : 'Изъять наличные', isIn ? 'Plus' : 'ArrowUp',
         [
-            field('Сумма', amtInp, { required: true }),
+            field('Валюта', h('div', { style: { display: 'flex', gap: '6px' } }, ...curBtns.map(([, b]) => b))),
+            amtField,
             field('Статья', artSel),
             field('Примечание', noteInp),
         ],
@@ -460,9 +515,10 @@ function moveModal(root, kind) {
         async () => {
             const v = moneyVal(amtInp);
             if (!Number.isFinite(v) || v <= 0) { toast('Укажите сумму больше нуля.', 'fail'); return false; }
-            const { error } = await supabase.rpc('cash_move', { kind, amount: v, article: artSel.value, note: noteInp.value || '' });
+            if (currency === 'USD' && !Number.isInteger(v)) { toast(tr('Доллары — целым числом.'), 'fail'); return false; }
+            const { error } = await supabase.rpc('cash_move', { kind, amount: v, currency, article: artSel.value, note: noteInp.value || '' });
             if (error) { toast((error.message) || 'Не удалось выполнить операцию.', 'fail'); return false; }
-            toast(isIn ? 'Наличные внесены' : 'Наличные изъяты', 'ok');
+            toast(tr(currency === 'USD' ? (isIn ? 'Доллары внесены' : 'Доллары изъяты') : (isIn ? 'Наличные внесены' : 'Наличные изъяты')), 'ok');
             await paint(root);
             return true;
         });
@@ -491,10 +547,16 @@ function xReportModal() {
                 line('Карта', fmtPrice(r.totals.card)),
                 line('Перевод', fmtPrice(r.totals.transfer)),
                 line('Эквайринг', fmtPrice(r.totals.acquiring)),
+                line('Доллары (в сумах)', fmtPrice(r.totals.usd || 0)),   // USD_PAY_V1
                 line(`Всего оплат (${r.totals.count} платеж.)`, fmtPrice(r.totals.total)),
                 line('Внесения', fmtPrice(r.cash_in)),
                 line('Изъятия', fmtPrice(r.cash_out)),
                 line('Остаток наличных', fmtPrice(r.expected_drawer), true),
+                // USD_PAY_V1 — доллары в ящике считаются отдельно от сумов
+                line('Долларов получено', formatUsd(r.usd_received || 0)),
+                line('Сдача сумами с долларов', fmtPrice(r.change_uzs || 0)),
+                line('Долларов изъято / внесено', formatUsd(r.usd_out || 0) + ' / ' + formatUsd(r.usd_in || 0)),
+                line('Долларов в кассе', formatUsd(r.expected_usd || 0), true),
             ],
             'Печать',
             async () => { printReportDoc(r, false); return false; });
@@ -536,7 +598,7 @@ async function historyModal(root) {
     let moveRows = [];
     try {
         const { data, error } = await supabase.from('cash_movements')
-            .select('id, kind, amount, article, note, created_at')
+            .select('id, kind, amount, currency, article, note, created_at')
             .order('id', { ascending: false }).limit(300);
         if (error || !data) throw new Error('cash_movements not readable');
         moveRows = data;
@@ -623,7 +685,7 @@ async function historyModal(root) {
                 'var(--ink-900)',
                 [m.article, m.note].filter(Boolean).join(' · ') || null,
                 h('span', { class: 'num', style: { fontWeight: 700, color: m.kind === 'in' ? 'var(--ok-700)' : 'var(--crit-600)' } },
-                    (m.kind === 'in' ? '+' : '−') + fmtPrice(m.amount))));
+                    (m.kind === 'in' ? '+' : '−') + (m.currency === 'USD' ? formatUsd(m.amount) : fmtPrice(m.amount)))));
         }
     }
 
@@ -652,16 +714,21 @@ function printReportDoc(r, withPayments) {
         ${row('Карта', fmtPrice(r.totals.card))}
         ${row('Перевод', fmtPrice(r.totals.transfer))}
         ${row('Эквайринг', fmtPrice(r.totals.acquiring))}
+        ${row('Доллары (в сумах)', fmtPrice(r.totals.usd || 0))}
         ${row(`Всего оплат (${r.totals.count} платеж.)`, fmtPrice(r.totals.total))}
         ${row('Внесения', fmtPrice(r.cash_in))}
         ${row('Изъятия', fmtPrice(r.cash_out))}
+        ${row('Сдача сумами с долларов', fmtPrice(r.change_uzs || 0))}
         ${row('Остаток наличных', fmtPrice(r.expected_drawer), true)}
+        ${row('Долларов получено', formatUsd(r.usd_received || 0))}
+        ${row('Долларов изъято / внесено', formatUsd(r.usd_out || 0) + ' / ' + formatUsd(r.usd_in || 0))}
+        ${row('Долларов в кассе', formatUsd(r.expected_usd || 0), true)}
       </table>`;
     if (withPayments) {
         const pRows = r.payments.map((p) =>
             `<tr><td style="padding:3px 6px 3px 0;color:#555">${esc(fmtRuShort(p.paid_at))}</td><td style="padding:3px 6px">${esc(p.patient || '')}</td><td style="padding:3px 6px;color:#777">${esc(p.invoice || '')}</td><td style="padding:3px 6px">${esc(METHOD_RU[p.method] || p.method)}</td><td style="padding:3px 0;text-align:right;font-weight:600">${fmtPrice(p.amount)}</td></tr>`).join('');
         const mRows = r.movements.map((m) =>
-            `<tr><td style="padding:3px 6px 3px 0;color:#555">${esc(fmtRuShort(m.created_at))}</td><td style="padding:3px 6px" colspan="2">${m.kind === 'in' ? 'Внесение' : 'Изъятие'}${m.article ? ' · ' + esc(m.article) : ''}</td><td></td><td style="padding:3px 0;text-align:right;font-weight:600">${m.kind === 'in' ? '+' : '−'}${fmtPrice(m.amount)}</td></tr>`).join('');
+            `<tr><td style="padding:3px 6px 3px 0;color:#555">${esc(fmtRuShort(m.created_at))}</td><td style="padding:3px 6px" colspan="2">${m.kind === 'in' ? 'Внесение' : 'Изъятие'}${m.article ? ' · ' + esc(m.article) : ''}</td><td></td><td style="padding:3px 0;text-align:right;font-weight:600">${m.kind === 'in' ? '+' : '−'}${m.currency === 'USD' ? esc(formatUsd(m.amount)) : fmtPrice(m.amount)}</td></tr>`).join('');
         body += `
           <h3 style="margin:18px 0 6px;font-size:14px">Платежи</h3>
           <table style="width:100%;border-collapse:collapse;font-size:12.5px">${pRows || '<tr><td style="color:#999">Нет платежей.</td></tr>'}</table>
@@ -1092,7 +1159,7 @@ function invoiceRow(inv, root) {
     // счёт был бы документом о несуществующем платеже.
     const checkBtn = moneyReceived(inv)
         ? iconBtn('Печать чека', 'Wallet',
-            () => printFiscalCheck(inv, inv.paid_amount, (inv.methods || '').split(',')[0] || 'cash'),
+            () => reprintCheck(inv),
             'var(--primary-700)', 'var(--primary-200, #b6e2d6)')
         : null;
     // CASHIER_NO_INVOICE_PRINT_V1 — счёт из кассы не печатается вовсе.
@@ -1201,6 +1268,14 @@ function payModal(root, inv, balance) {
             walletBal = (data && Number(data.balance)) || 0;
         })
         .catch((e) => walletFailed((e && e.message) || e));
+
+    // USD_PAY_V1 — курс OFB на сегодня подставляется в строку «Доллары». Не пришёл
+    // (нет курса, сервер не ответил) — кассир впишет курс сам: оплата долларами
+    // от этого не зависит.
+    let fx = null;
+    const fxReady = supabase.rpc('fx_rate_for', {})
+        .then(({ data }) => { fx = data && data.rate ? data : null; })
+        .catch(() => { fx = null; });
 
     // PAY_DETAILS_V1 — кассир (и пациент у окна) должны видеть, ЗА ЧТО платят:
     // в списке счетов есть только первая позиция и «+N ещё». Тянем строки счёта
@@ -1385,6 +1460,12 @@ function payModal(root, inv, balance) {
             fontSize: '13px', fontWeight: 700, lineHeight: '1.3',
         },
     }, statusIcoEl, statusTxtEl, statusAmtEl);
+    // USD_PAY_V1 — лишнее от долларов: сдачей сумами или на депозит (выбирает кассир).
+    const leftoverEl = h('div', { style: { display: 'none', flexWrap: 'wrap', gap: '6px' } });
+    // USD_PAY_V1 — мягкое предупреждение: сдачи больше, чем сумов в кассе по учёту.
+    const tillEl = h('div', { style: { display: 'none', fontSize: '11.5px', color: 'var(--warn-700, #b45309)' } });
+    let busy = false;      // «Принять оплату» или «Оставить как долг» уже в пути
+    let debtBtnEl = null;
 
     const hintEl = h('div', {
         style: {
@@ -1397,7 +1478,7 @@ function payModal(root, inv, balance) {
             h('span', { style: { flex: '1', fontSize: '12.5px', fontWeight: 600, color: 'var(--ink-600)' } }, 'Вносит пациент'),
             payAmountEl,
             h('span', { style: { fontSize: '12.5px', color: 'var(--ink-500)' } }, 'сум')),
-        statusEl);
+        statusEl, leftoverEl, tillEl);
 
     const styleBtn = (el, active) => {
         el.style.border = active ? '2px solid var(--primary-500)' : '1px solid var(--ink-200)';
@@ -1415,33 +1496,130 @@ function payModal(root, inv, balance) {
         const sum = tendered();
         const left = Math.round((balance - sum) * 100) / 100;
         payAmountEl.textContent = fmtPrice(sum);
+        // USD_PAY_V1 — то же, что насчитает сервер (fx.js payPlan).
+        const usdT = tenders.find((x) => x.method === 'usd');
+        let plan = payPlan({ balance, tenders });
+        // Выбор «сдача / депозит» сделан для ТОГО лишнего. Лишнее изменилось
+        // (доллары, курс, другие части) — выбор не действует: спросим заново.
+        if (usdT && usdT.leftover && usdT.leftoverFor !== plan.excess) {
+            usdT.leftover = null; usdT.leftoverFor = null;
+            plan = payPlan({ balance, tenders });
+        }
 
         // PAY_SUMMARY_V2 — исход одной фразой, без арифметики в уме у кассира.
         let ico, text, amount, fg, bg;
-        if (left > 0) {
-            ico = 'Warning';  fg = 'var(--warn-700, #b45309)'; bg = 'var(--warn-50, #fffbeb)';
+        const WARN = ['Warning', 'var(--warn-700, #b45309)', 'var(--warn-50, #fffbeb)'];
+        const CRIT = ['Warning', 'var(--crit-700, #b91c1c)', 'var(--crit-50, #fef2f2)'];
+        const OK = ['Check', 'var(--ok-700, #047857)', 'var(--ok-50, #ecfdf5)'];
+        if (usdT && plan.usd && plan.overpaidOther) {
+            [ico, fg, bg] = CRIT;
+            text = 'Сумма других способов больше остатка'; amount = fmtPrice(-left) + ' сум';
+        } else if (usdT && plan.usdUseless) {
+            [ico, fg, bg] = CRIT;
+            text = 'Другие способы уже закрыли счёт — уберите доллары'; amount = '';
+        } else if (left > 0) {
+            [ico, fg, bg] = WARN;
             text = 'Останется долг';        amount = fmtPrice(left) + ' сум';
+        } else if (left < 0 && usdT && plan.needLeftover && !plan.leftover) {
+            [ico, fg, bg] = WARN;
+            text = 'Лишние — выберите ниже'; amount = fmtPrice(plan.excess) + ' сум';
+        } else if (left < 0 && usdT && plan.needLeftover && plan.leftover === 'deposit') {
+            [ico, fg, bg] = WARN;
+            text = 'Лишние уйдут на депозит пациента'; amount = fmtPrice(plan.excess) + ' сум';
+        } else if (left < 0 && usdT && plan.usd && Math.round(-left) === 0) {
+            // копеечное лишнее («сдача 0 сум») — для кассира счёт просто закрыт
+            [ico, fg, bg] = OK;
+            text = 'Счёт закрывается полностью'; amount = '';
         } else if (left < 0) {
-            ico = 'Warning';  fg = 'var(--crit-700, #b91c1c)'; bg = 'var(--crit-50, #fef2f2)';
+            [ico, fg, bg] = CRIT;
             text = 'Сдача пациенту';        amount = fmtPrice(-left) + ' сум';
         } else {
-            ico = 'Check';    fg = 'var(--ok-700, #047857)';   bg = 'var(--ok-50, #ecfdf5)';
+            [ico, fg, bg] = OK;
             text = 'Счёт закрывается полностью'; amount = '';
         }
         statusEl.style.background = bg;
         statusEl.style.color = fg;
         clear(statusIcoEl);
         statusIcoEl.appendChild(Icon(ico, { size: 15 }));
-        statusTxtEl.textContent = text;
+        statusTxtEl.textContent = tr(text);
         statusAmtEl.textContent = amount;
+
+        // USD_PAY_V1 — выбор для лишнего. Только когда он нужен: копеечное лишнее
+        // (меньше 1 сума или депозит на $0.00) — всегда сдача, сервер решает так же.
+        clear(leftoverEl);
+        if (usdT && plan.needLeftover && !plan.overpaidOther) {
+            leftoverEl.style.display = 'flex';
+            leftoverEl.appendChild(h('span', { style: { flex: '1 1 100%', fontSize: '12px', fontWeight: 600 } },
+                fmt('Лишние {n} сум:', { n: fmtPrice(plan.excess) })));
+            // Счёт без пациента: депозиту не на чей счёт лечь.
+            const opts = [['change', 'Сдача сумами']];
+            if (inv.patient_id) opts.push(['deposit', 'На депозит пациента']);
+            else if (usdT.leftover === 'deposit') usdT.leftover = null;
+            const excessNow = plan.excess;
+            for (const [v, l] of opts) {
+                const b = h('button', {
+                    type: 'button',
+                    style: { flex: '1', cursor: 'pointer', fontFamily: 'inherit', fontWeight: '700', fontSize: '12.5px', padding: '9px 4px', borderRadius: '9px' },
+                    onclick: () => { usdT.leftover = v; usdT.leftoverFor = excessNow; refreshHint(); },
+                }, l);
+                styleBtn(b, usdT.leftover === v);
+                leftoverEl.appendChild(b);
+            }
+        } else {
+            leftoverEl.style.display = 'none';
+            if (usdT) { usdT.leftover = null; usdT.leftoverFor = null; }
+        }
+
+        // Сдача больше, чем сумов в кассе по учёту: мягкое предупреждение, оплату
+        // не блокирует (касса уходить в минус по замыслу может).
+        if (usdT && plan.leftover === 'change' && plan.excess >= 1
+            && Number.isFinite(state.drawerUzs) && plan.excess > state.drawerUzs) {
+            tillEl.style.display = 'block';
+            tillEl.textContent = fmt('В кассе по учёту {n} сум — сдачи может не хватить', { n: fmtPrice(state.drawerUzs) });
+        } else {
+            tillEl.style.display = 'none';
+            tillEl.textContent = '';
+        }
+    };
+
+    // USD_PAY_V1 — подпись под курсом и мягкое предупреждение о расхождении.
+    // Живёт отдельно от render(): курс приходит позже, а перерисовка строки сбила
+    // бы кассиру курсор посреди набора.
+    let rateNoteEl = null, rateWarnEl = null;
+    const paintRateNote = () => {
+        if (!rateNoteEl) return;
+        const usdT = tenders.find((x) => x.method === 'usd');
+        const r = fx && fx.rate;
+        const d = r && r.day ? String(r.day).split('-').reverse().join('.') : '';
+        rateNoteEl.style.color = r && !fx.stale ? 'var(--ink-500)' : 'var(--warn-700, #b45309)';
+        rateNoteEl.textContent = !r ? tr('Курс неизвестен — впишите курс')
+            : fx.stale ? (d ? fmt('Курс от {d} — сегодняшнего ещё нет', { d }) : tr('Курс не сегодняшний'))
+            : (r.source === 'manual' ? (d ? fmt('Курс на {d} (вручную)', { d }) : tr('Курс (вручную)')) : (d ? fmt('OFB на {d}', { d }) : 'OFB'));
+        const far = r && usdT && usdT.rate && Math.abs(usdT.rate - r.buy) / r.buy > 0.1;
+        rateWarnEl.style.display = far ? 'block' : 'none';
+        rateWarnEl.textContent = far ? fmt('Курс сильно отличается от OFB ({rate})', { rate: formatRate(r.buy) }) : '';
     };
 
     // Баланс приходит асинхронно — как только он известен, ряд способов
     // перерисовывается вместе с кнопкой «Кошелёк».
     walletReady.then(() => { try { render(); } catch (e) {} });
+    // USD_PAY_V1 — курс пришёл позже, чем кассир нажал «Доллары»: подставляем его
+    // в строку, где курса ещё нет.
+    fxReady.then(() => {
+        let filled = false;
+        for (const t of tenders) {
+            // только в строку, где курс никто не вписывал: набранное кассиром не трогаем
+            if (t.method === 'usd' && !t.rate && !t.rateTouched && fx && fx.rate) {
+                t.rate = fx.rate.buy; t.amount = t.usd ? usdValue(t.usd, t.rate) : 0; filled = true;
+            }
+        }
+        if (filled) { try { render(); } catch (e) {} }   // иначе перерисовка отняла бы фокус
+        else paintRateNote();
+    });
 
     const render = () => {
         clear(bodyEl);
+        rateNoteEl = null; rateWarnEl = null;
         tenders.forEach((t, i) => {
             const row = h('div', { style: { border: '1px solid var(--ink-100)', borderRadius: '12px', padding: '10px', marginBottom: '8px' } });
             // WALLET_PAY_V1 — кошелёк появляется в ряду способов, только когда на
@@ -1449,13 +1627,27 @@ function payModal(root, inv, balance) {
             // это выбор, который всегда заканчивается отказом.
             const methods = [['cash', 'Наличные'], ['card', 'Карта'], ['acquiring', 'Эквайринг']];
             if (walletBal > 0) methods.push(['wallet', 'Кошелёк']);
+            // USD_PAY_V1 — доллары: одна строка на оплату (так считает и сервер).
+            if (t.method === 'usd' || !tenders.some((x) => x.method === 'usd')) methods.push(['usd', 'Доллары']);
             const btnRow = h('div', { style: { display: 'flex', gap: '6px' } },
                 ...methods.map(([v, l]) => {
                     const b = h('button', {
                         type: 'button',
                         style: { flex: '1', cursor: 'pointer', fontFamily: 'inherit', fontWeight: '700', fontSize: '12.5px', padding: '9px 4px', borderRadius: '9px' },
                         onclick: () => {
+                            const was = t.method;
                             t.method = v;
+                            // USD_PAY_V1 — доллары и сумы не смешиваются в одной строке:
+                            // при смене способа строка начинается заново.
+                            if (v === 'usd' && was !== 'usd') {
+                                t.usd = null; t.usdRaw = null; t.usdBad = ''; t.leftover = null; t.leftoverFor = null; t.rateTouched = false;
+                                t.rate = fx && fx.rate ? fx.rate.buy : null;
+                                t.amount = 0;
+                            } else if (was === 'usd' && v !== 'usd') {
+                                const others = tenders.reduce((s2, x) => s2 + (x === t ? 0 : (Number(x.amount) || 0)), 0);
+                                t.usd = null; t.usdRaw = null; t.usdBad = ''; t.rate = null; t.leftover = null; t.leftoverFor = null;
+                                t.amount = Math.max(0, Math.round((balance - others) * 100) / 100);
+                            }
                             if (v === 'acquiring' && !t.providerId && providers.length === 1) t.providerId = String(providers[0].id);
                             // С кошелька нельзя взять больше, чем на нём лежит:
                             // подрезаем сумму сразу, а не отказом после нажатия
@@ -1492,38 +1684,93 @@ function payModal(root, inv, balance) {
                 }
             }
 
-            // MONEY_INPUT_V1 — текстовое поле с живым разделением тысяч
-            // («40 000»); в t.amount хранится чистое число.
-            const amtInp = h('input', {
-                type: 'text', inputmode: 'numeric', autocomplete: 'off',
-                value: t.amount ? fmtPrice(t.amount) : '',
-                placeholder: 'Сумма',
-                style: { flex: '1', padding: '9px 11px', border: '1px solid var(--ink-200)', borderRadius: '9px', fontFamily: 'inherit', fontSize: '14px', textAlign: 'right' },
-            });
-            amtInp.addEventListener('input', () => {
-                const digits = amtInp.value.replace(/\D+/g, '');
-                const num = digits ? Number(digits) : 0;
-                const caretFromEnd = amtInp.value.length - (amtInp.selectionStart ?? amtInp.value.length);
-                amtInp.value = digits ? fmtPrice(num) : '';
-                const pos = Math.max(0, amtInp.value.length - caretFromEnd);
-                try { amtInp.setSelectionRange(pos, pos); } catch (e) {}
-                // WALLET_CAP_V1 — раньше подрезка стояла только на переключении
-                // способа, и набрать с депозита можно было любую сумму: окно
-                // показывало «Сдача пациенту» по счёту, который кошелёк и так
-                // закрывал. Поле просто перестаёт расти на потолке — это
-                // объясняет предел лучше, чем отказ после «Принять оплату».
-                t.amount = t.method === 'wallet' ? capWallet(t, num) : num;
-                if (t.amount !== num) {
-                    amtInp.value = t.amount ? fmtPrice(t.amount) : '';
-                    try { amtInp.setSelectionRange(amtInp.value.length, amtInp.value.length); } catch (e) {}
-                }
-                refreshHint();
-            });
-            const rmBtn = tenders.length > 1
-                ? h('button', { type: 'button', title: 'Убрать', style: { flex: '0 0 34px', cursor: 'pointer', border: '1px solid var(--ink-200)', borderRadius: '9px', background: 'var(--white, #fff)', color: 'var(--crit-600, #dc2626)', fontWeight: 700 },
-                    onclick: () => { tenders.splice(i, 1); render(); } }, '×')
-                : null;
-            row.appendChild(h('div', { style: { display: 'flex', gap: '6px', marginTop: '7px' } }, amtInp, rmBtn));
+            if (t.method !== 'usd') {
+                // MONEY_INPUT_V1 — текстовое поле с живым разделением тысяч
+                // («40 000»); в t.amount хранится чистое число.
+                const amtInp = h('input', {
+                    type: 'text', inputmode: 'numeric', autocomplete: 'off',
+                    value: t.amount ? fmtPrice(t.amount) : '',
+                    placeholder: 'Сумма',
+                    style: { flex: '1', padding: '9px 11px', border: '1px solid var(--ink-200)', borderRadius: '9px', fontFamily: 'inherit', fontSize: '14px', textAlign: 'right' },
+                });
+                amtInp.addEventListener('input', () => {
+                    const digits = amtInp.value.replace(/\D+/g, '');
+                    const num = digits ? Number(digits) : 0;
+                    const caretFromEnd = amtInp.value.length - (amtInp.selectionStart ?? amtInp.value.length);
+                    amtInp.value = digits ? fmtPrice(num) : '';
+                    const pos = Math.max(0, amtInp.value.length - caretFromEnd);
+                    try { amtInp.setSelectionRange(pos, pos); } catch (e) {}
+                    // WALLET_CAP_V1 — раньше подрезка стояла только на переключении
+                    // способа, и набрать с депозита можно было любую сумму: окно
+                    // показывало «Сдача пациенту» по счёту, который кошелёк и так
+                    // закрывал. Поле просто перестаёт расти на потолке — это
+                    // объясняет предел лучше, чем отказ после «Принять оплату».
+                    t.amount = t.method === 'wallet' ? capWallet(t, num) : num;
+                    if (t.amount !== num) {
+                        amtInp.value = t.amount ? fmtPrice(t.amount) : '';
+                        try { amtInp.setSelectionRange(amtInp.value.length, amtInp.value.length); } catch (e) {}
+                    }
+                    refreshHint();
+                });
+                const rmBtn = tenders.length > 1
+                    ? h('button', { type: 'button', title: 'Убрать', style: { flex: '0 0 34px', cursor: 'pointer', border: '1px solid var(--ink-200)', borderRadius: '9px', background: 'var(--white, #fff)', color: 'var(--crit-600, #dc2626)', fontWeight: 700 },
+                        onclick: () => { tenders.splice(i, 1); render(); } }, '×')
+                    : null;
+                row.appendChild(h('div', { style: { display: 'flex', gap: '6px', marginTop: '7px' } }, amtInp, rmBtn));
+
+            } else {
+                // USD_PAY_V1 — доллары (целые) × курс (до 2 знаков) = сумы; сумы
+                // считает и сервер, окно лишь показывает то же до нажатия.
+                const valueEl = h('div', { class: 'num', style: { marginTop: '6px', fontSize: '12.5px', fontWeight: 700, color: 'var(--ink-800)' } });
+                const recalc = () => {
+                    t.amount = t.usd && t.rate ? usdValue(t.usd, t.rate) : 0;
+                    if (t.usdBad) {
+                        valueEl.style.color = 'var(--crit-700, #b91c1c)';
+                        valueEl.textContent = t.usdBad;
+                    } else {
+                        valueEl.style.color = 'var(--ink-800)';
+                        // сгруппировано рядом с полем: $1 000 и $10 000 не спутать
+                        valueEl.textContent = t.usd ? formatUsd(t.usd) + (t.amount ? ' = ' + fmtPrice(t.amount) + ' сум' : '') : '';
+                    }
+                    paintRateNote();
+                    refreshHint();
+                };
+                const usdInp = h('input', {
+                    type: 'text', inputmode: 'numeric', autocomplete: 'off', 'data-usd': '1',
+                    value: t.usdRaw != null ? t.usdRaw : (t.usd ? String(t.usd) : ''), placeholder: 'Сумма, $',
+                    style: { flex: '1', padding: '9px 11px', border: '1px solid var(--ink-200)', borderRadius: '9px', fontFamily: 'inherit', fontSize: '14px', textAlign: 'right' },
+                });
+                // Поле не режет ввод: «100.5» раньше молча становилось $1005. Теперь
+                // точка и запятая — ошибка, и оплата заблокирована, пока её не уберут.
+                usdInp.addEventListener('input', () => {
+                    const raw = String(usdInp.value).replace(/[\s\u00a0]/g, '');
+                    t.usdRaw = raw; t.usdBad = '';
+                    if (raw === '') t.usd = null;
+                    else if (!/^\d+$/.test(raw)) { t.usd = null; t.usdBad = tr('Только целые доллары'); }
+                    else { t.usd = parseUsd(raw); if (t.usd === null) t.usdBad = tr('Доллары: от 1 до 100 000'); }
+                    recalc();
+                });
+                const rateInp = h('input', {
+                    type: 'text', inputmode: 'decimal', autocomplete: 'off', 'data-rate': '1',
+                    value: t.rate ? formatRate(t.rate) : '', placeholder: 'Курс',
+                    style: { flex: '0 0 110px', padding: '9px 11px', border: '1px solid var(--ink-200)', borderRadius: '9px', fontFamily: 'inherit', fontSize: '14px', textAlign: 'right' },
+                });
+                rateInp.addEventListener('input', () => { t.rateTouched = true; t.rate = parseRate(rateInp.value); recalc(); });
+                const rmBtnUsd = tenders.length > 1
+                    ? h('button', { type: 'button', title: 'Убрать', style: { flex: '0 0 34px', cursor: 'pointer', border: '1px solid var(--ink-200)', borderRadius: '9px', background: 'var(--white, #fff)', color: 'var(--crit-600, #dc2626)', fontWeight: 700 },
+                        onclick: () => { tenders.splice(i, 1); render(); } }, '×')
+                    : null;
+                row.appendChild(h('div', { style: { display: 'flex', gap: '6px', marginTop: '7px', alignItems: 'center' } },
+                    h('span', { style: { fontWeight: 700, color: 'var(--ink-600)' } }, '$'), usdInp,
+                    h('span', { style: { fontSize: '12px', color: 'var(--ink-500)' } }, '×'), rateInp, rmBtnUsd));
+                // Откуда курс — кассир видит дату ДО оплаты.
+                rateNoteEl = h('div', { style: { marginTop: '4px', fontSize: '11.5px' } });
+                rateWarnEl = h('div', { style: { display: 'none', marginTop: '2px', fontSize: '11.5px', fontWeight: 600, color: 'var(--warn-700, #b45309)' } });
+                row.appendChild(rateNoteEl);
+                row.appendChild(rateWarnEl);
+                row.appendChild(valueEl);
+                recalc();
+            }
 
             if (t.method === 'acquiring') {
                 const provSel = h('select', { style: { width: '100%', marginTop: '7px', padding: '8px 10px', border: '1px solid var(--ink-200)', borderRadius: '9px', fontFamily: 'inherit', fontSize: '12.5px' },
@@ -1556,6 +1803,158 @@ function payModal(root, inv, balance) {
     });
     render();
 
+    // USD_PAY_V1 — строки оплаты → части для сервера. Доллары идут долларами и
+    // курсом: сумы за них сервер считает сам, окно их не присылает.
+    const collectParts = () => {
+        const parts = [];
+        for (const t of tenders) {
+            if (t.method === 'usd') {
+                if (t.usdBad) return { error: t.usdBad + '.' };
+                if (!t.usd && !t.rate) continue;
+                if (!t.usd) return { error: tr('Укажите сумму в долларах.') };
+                if (!t.rate) return { error: tr('Укажите курс доллара.') };
+                parts.push({ method: 'usd', usd: t.usd, rate: t.rate, leftover: t.leftover || undefined, amount: t.amount, notes: '' });
+                continue;
+            }
+            const a = Number(t.amount) || 0;
+            if (a <= 0) continue;
+            let notes = '';
+            if (t.method === 'acquiring') {
+                const pr = providers.find(x => String(x.id) === String(t.providerId));
+                if (!pr) return { error: tr('Выберите провайдера эквайринга для строки «Эквайринг».') };
+                notes = 'Эквайринг: ' + pr.name;
+            }
+            parts.push({ method: t.method, amount: a, notes });
+        }
+        return { parts };
+    };
+    const wire = (parts) => parts.map((x) => x.method === 'usd'
+        ? { method: 'usd', usd: x.usd, rate: x.rate, leftover: x.leftover, notes: '' }
+        : { method: x.method, amount: x.amount, notes: x.notes });
+    // Доллары с лишним: окно (payPlan) уже знает итоговый выбор, в т.ч. «всегда сдача».
+    const finalizeUsd = (parts) => {
+        const plan = payPlan({ balance, tenders: parts });
+        const u = parts.find((x) => x.method === 'usd');
+        if (u && plan.excess > 0) u.leftover = plan.leftover || undefined;
+        return plan;
+    };
+
+    // USD_PAY_V1 — ответ сервера важнее расчёта окна: сдачу кассир отдаёт по тому,
+    // что сервер ЗАПИСАЛ. Нет usd в ответе (старый сервер) — берём расчёт окна.
+    const usdOutcome = (res, plan, usdPart) => {
+        if (!usdPart) return null;
+        const srv = res && res.usd;
+        if (srv) return { value: srv.value, excess: srv.excess, leftover: srv.leftover, credited: srv.credited };
+        return { value: plan.usd.value, excess: plan.excess, leftover: plan.leftover, credited: plan.credited };
+    };
+    const otherParts = (parts) => parts.filter((x) => x.method !== 'usd').map((x) => ({ method: x.method, amount: x.amount }));
+    // Сервер мог записать не то, что обещало окно — тогда сумму сдачи показываем крупно.
+    const outcomeToast = (plan, out) => {
+        const ex = Math.round(Number(out.excess) || 0);
+        const n = fmtPrice(ex);
+        if (Math.abs((Number(out.excess) || 0) - plan.excess) >= 0.5 || (out.leftover || null) !== (plan.leftover || null)) {
+            const was = fmtPrice(plan.excess);
+            toast(ex >= 1
+                ? (out.leftover === 'deposit' ? fmt('ВНИМАНИЕ: по данным сервера на депозит {n} сум (окно ожидало {was} сум)', { n, was })
+                    : fmt('ВНИМАНИЕ: по данным сервера сдача {n} сум (окно ожидало {was} сум)', { n, was }))
+                : fmt('ВНИМАНИЕ: по данным сервера сдачи нет (окно ожидало {was} сум)', { was }), 'fail');
+        } else {
+            toast(ex < 1 ? tr('Оплата принята')
+                : out.leftover === 'deposit' ? fmt('Оплата принята · на депозит {n} сум', { n }) : fmt('Оплата принята · сдача {n} сум', { n }), 'ok');
+        }
+    };
+    const payErrText = (error, usdPart, plan, fallback) => {
+        const m = (error && error.message) || '';
+        // Сервер просит выбор, а окно лишнего не показывало: счёт изменился под ним.
+        if (usdPart && /Доллары дают больше остатка/.test(m) && !plan.needLeftover) return tr('Счёт изменился — откройте окно оплаты заново.');
+        return m || fallback;
+    };
+
+    const submitPay = async () => {
+        const got = collectParts();
+        if (got.error) { toast(got.error, 'fail'); return false; }
+        const parts = got.parts;
+        if (!parts.length) { toast(tr('Укажите сумму.'), 'fail'); return false; }
+        // WALLET_CAP_V1 — последняя проверка перед отправкой. Поле ввода уже
+        // подрезано, но строк оплаты может быть несколько, и вместе они не
+        // должны превышать остаток депозита. Сервер проверит это ещё раз
+        // (billing.js) — здесь мы лишь не даём кассиру нажать заведомо
+        // отказную кнопку.
+        const walletSum = parts.filter((x) => x.method === 'wallet').reduce((s2, x) => s2 + x.amount, 0);
+        if (walletSum > walletBal + 0.001) {
+            toast(fmt('На кошельке только {n} сум — списать больше нельзя.', { n: fmtPrice(walletBal) }), 'fail');
+            return false;
+        }
+
+        // USD_PAY_V1 — переплатить можно только долларами; остальное — как раньше.
+        const plan = finalizeUsd(parts);
+        const usdPart = parts.find((x) => x.method === 'usd');
+        if (usdPart && plan.overpaidOther) { toast(fmt('Сумма частей больше остатка ({n} сум).', { n: fmtPrice(balance) }), 'fail'); return false; }
+        if (plan.usdUseless) { toast(tr('Счёт уже закрыт другими способами — уберите доллары.'), 'fail'); return false; }
+        if (usdPart && plan.needLeftover && !usdPart.leftover) { toast(tr('Выберите: сдача сумами или на депозит пациента.'), 'fail'); return false; }
+        if (!usdPart) {
+            const raw = parts.reduce((s2, x) => s2 + x.amount, 0);
+            if (raw > balance + 0.001) { toast(fmt('Сумма частей больше остатка ({n} сум).', { n: fmtPrice(balance) }), 'fail'); return false; }
+        }
+        const others = otherParts(parts);
+        const sum = usdPart ? plan.credited : parts.reduce((s2, x) => s2 + x.amount, 0);
+        if (usdPart) usdPart.amount = plan.usd.credited;   // чек: «главный» способ — по зачтённому
+
+        // expected_balance — остаток, по которому окно считало сдачу; только с долларами
+        // (сумовая оплата уходит ровно как раньше).
+        const { data: res, error } = parts.length === 1 && !usdPart
+            ? await supabase.rpc('record_payment', { invoice_id: inv.id, amount: parts[0].amount, method: parts[0].method, notes: parts[0].notes })
+            : await supabase.rpc('record_payment_split', { invoice_id: inv.id, tenders: wire(parts), ...(usdPart ? { expected_balance: balance } : {}) });
+        if (error) { toast(payErrText(error, usdPart, plan, tr('Не удалось принять оплату.')), 'fail'); return false; }
+        const out = usdOutcome(res, plan, usdPart);
+        if (out) outcomeToast(plan, out); else toast(tr('Оплата принята'), 'ok');
+        const main = parts.slice().sort((a, b) => b.amount - a.amount)[0];
+        printFiscalCheck(inv, sum, main.method, out ? usdPayNote(out, usdPart, others) : '');   // CASH_CHECK_PRINT_V1 — чек + номера очереди (не блокирует)
+        await paint(root);
+        return true;
+    };
+
+    const submitDebt = async (btn, close) => {
+        const got = collectParts();
+        if (got.error) { toast(got.error, 'fail'); return; }
+        const parts = got.parts;
+        const wSum = parts.filter((x) => x.method === 'wallet').reduce((s2, x) => s2 + x.amount, 0);
+        if (wSum > walletBal + 0.001) {
+            toast(fmt('На кошельке только {n} сум — списать больше нельзя.', { n: fmtPrice(walletBal) }), 'fail');
+            return;
+        }
+        // USD_PAY_V1 — «долг» — это частичная оплата. Доллары, которые покрывают
+        // счёт (или больше), долгом не оставишь: там лишнее надо куда-то деть.
+        const plan = finalizeUsd(parts);
+        const usdPart = parts.find((x) => x.method === 'usd');
+        if (usdPart && (plan.overpaidOther || plan.usdUseless)) { toast(fmt('Сумма частей больше остатка ({n} сум).', { n: fmtPrice(balance) }), 'fail'); return; }
+        if (usdPart && plan.excess > 0) { toast(tr('Доллары покрывают счёт — нажмите «Принять оплату».'), 'info'); return; }
+        const sum = usdPart ? plan.credited : parts.reduce((s2, x) => s2 + x.amount, 0);
+        if (sum >= balance - 0.001) { toast(tr('Введённая сумма покрывает счёт — нажмите «Принять оплату».'), 'info'); return; }
+        busy = true;
+        btn.disabled = true;
+        try {
+            let res = null;
+            if (parts.length) {
+                const r = parts.length === 1 && !usdPart
+                    ? await supabase.rpc('record_payment', { invoice_id: inv.id, amount: parts[0].amount, method: parts[0].method, notes: parts[0].notes })
+                    : await supabase.rpc('record_payment_split', { invoice_id: inv.id, tenders: wire(parts), ...(usdPart ? { expected_balance: balance } : {}) });
+                if (r.error) throw new Error(payErrText(r.error, usdPart, plan, tr('Оплата не записана')));
+                res = r.data;
+            }
+            const { error: dErr } = await supabase.rpc('mark_invoice_debt', { invoice_id: inv.id });
+            if (dErr) throw new Error(dErr.message || 'Не удалось оформить долг');
+            toast(tr(parts.length ? 'Счёт оставлен как долг (частичная оплата записана) — услуги переданы в работу.' : 'Счёт оставлен как долг — услуги переданы в работу.'), 'ok');
+            const out = usdOutcome(res, plan, usdPart);
+            if (sum > 0) printFiscalCheck(inv, sum, parts[0].method, out ? usdPayNote(out, usdPart, otherParts(parts)) : '');
+            close();
+            await paint(root);
+        } catch (err) {
+            toast((err && err.message) || 'Не удалось оформить долг.', 'fail');
+            btn.disabled = false;
+        } finally { busy = false; }
+    };
+
     modal('Оплата · ' + (inv.invoice_number || ('#' + inv.id)), 'Receipt',
         [
             h('div', { class: 'muted', style: { fontSize: '12px', marginBottom: '8px' } },
@@ -1565,91 +1964,37 @@ function payModal(root, inv, balance) {
         ],
         'Принять оплату',
         async () => {
-            const parts = [];
-            for (const t of tenders) {
-                const a = Number(t.amount) || 0;
-                if (a <= 0) continue;
-                let notes = '';
-                if (t.method === 'acquiring') {
-                    const pr = providers.find(x => String(x.id) === String(t.providerId));
-                    if (!pr) { toast('Выберите провайдера эквайринга для строки «Эквайринг».', 'fail'); return false; }
-                    notes = 'Эквайринг: ' + pr.name;
-                }
-                parts.push({ method: t.method, amount: a, notes });
-            }
-            if (!parts.length) { toast('Укажите сумму.', 'fail'); return false; }
-            // WALLET_CAP_V1 — последняя проверка перед отправкой. Поле ввода уже
-            // подрезано, но строк оплаты может быть несколько, и вместе они не
-            // должны превышать остаток депозита. Сервер проверит это ещё раз
-            // (billing.js) — здесь мы лишь не даём кассиру нажать заведомо
-            // отказную кнопку.
-            const walletSum = parts.filter((x) => x.method === 'wallet').reduce((s2, x) => s2 + x.amount, 0);
-            if (walletSum > walletBal + 0.001) {
-                toast('На кошельке только ' + fmtPrice(walletBal) + ' сум — списать больше нельзя.', 'fail');
-                return false;
-            }
-
-            const sum = parts.reduce((s2, x) => s2 + x.amount, 0);
-            if (sum > balance + 0.001) { toast('Сумма частей больше остатка (' + fmtPrice(balance) + ' сум).', 'fail'); return false; }
-
-            const { error } = parts.length === 1
-                ? await supabase.rpc('record_payment', { invoice_id: inv.id, amount: parts[0].amount, method: parts[0].method, notes: parts[0].notes })
-                : await supabase.rpc('record_payment_split', { invoice_id: inv.id, tenders: parts });
-            if (error) { toast((error.message) || 'Не удалось принять оплату.', 'fail'); return false; }
-            toast('Оплата принята', 'ok');
-            const main = parts.slice().sort((a, b) => b.amount - a.amount)[0];
-            printFiscalCheck(inv, sum, main.method);   // CASH_CHECK_PRINT_V1 — чек + номера очереди (не блокирует)
-            await paint(root);
-            return true;
+            // USD_PAY_V1 — две кнопки не должны сработать вместе: оплата ушла бы дважды.
+            if (busy) return false;
+            busy = true;
+            if (debtBtnEl) debtBtnEl.disabled = true;
+            try { return await submitPay(); }
+            finally { busy = false; if (debtBtnEl) debtBtnEl.disabled = false; }
         },
         460,
         // DEBT_BTN_V1 — «Оставить как долг» рядом с «Отмена»: записать введённую
         // часть (если есть), перевести счёт в долг, услуги отдать в работу —
         // врач/лаборатория/процедуры видят их, не дожидаясь полной оплаты.
-        (close) => h('button', {
+        (close) => (debtBtnEl = h('button', {
             class: 'btn', type: 'button',
             style: { color: 'var(--crit-600, #dc2626)', borderColor: 'var(--crit-300, #fca5a5)', fontWeight: 700 },
             onclick: async (e) => {
-                const btn = e.currentTarget;
-                const parts = [];
-                for (const t of tenders) {
-                    const a = Number(t.amount) || 0;
-                    if (a <= 0) continue;
-                    let notes = '';
-                    if (t.method === 'acquiring') {
-                        const pr = providers.find(x => String(x.id) === String(t.providerId));
-                        if (!pr) { toast('Выберите провайдера эквайринга для строки «Эквайринг».', 'fail'); return; }
-                        notes = 'Эквайринг: ' + pr.name;
-                    }
-                    parts.push({ method: t.method, amount: a, notes });
-                }
-                const sum = parts.reduce((s2, x) => s2 + x.amount, 0);
-                const wSum = parts.filter((x) => x.method === 'wallet').reduce((s2, x) => s2 + x.amount, 0);
-                if (wSum > walletBal + 0.001) {
-                    toast('На кошельке только ' + fmtPrice(walletBal) + ' сум — списать больше нельзя.', 'fail');
-                    return;
-                }
-                if (sum >= balance - 0.001) { toast('Введённая сумма покрывает счёт — нажмите «Принять оплату».', 'info'); return; }
-                btn.disabled = true;
-                try {
-                    if (parts.length) {
-                        const { error } = parts.length === 1
-                            ? await supabase.rpc('record_payment', { invoice_id: inv.id, amount: parts[0].amount, method: parts[0].method, notes: parts[0].notes })
-                            : await supabase.rpc('record_payment_split', { invoice_id: inv.id, tenders: parts });
-                        if (error) throw new Error(error.message || 'Оплата не записана');
-                    }
-                    const { error: dErr } = await supabase.rpc('mark_invoice_debt', { invoice_id: inv.id });
-                    if (dErr) throw new Error(dErr.message || 'Не удалось оформить долг');
-                    toast('Счёт оставлен как долг' + (parts.length ? ' (частичная оплата записана)' : '') + ' — услуги переданы в работу.', 'ok');
-                    if (sum > 0) printFiscalCheck(inv, sum, parts[0].method);
-                    close();
-                    await paint(root);
-                } catch (err) {
-                    toast((err && err.message) || 'Не удалось оформить долг.', 'fail');
-                    btn.disabled = false;
-                }
+                if (busy) return;
+                await submitDebt(e.currentTarget, close);
             },
-        }, 'Оставить как долг'));
+        }, 'Оставить как долг')));
+}
+
+// USD_PAY_V1 — строка на чеке про доллары (спека): сколько получено, курс, сумы
+// и куда ушло лишнее. Нет долларов — пусто, и чек остаётся прежним.
+// usd — то, что записал сервер ({value, excess, leftover}); others — остальные части
+// оплаты, они идут первыми, чтобы чек не терял карту.
+function usdPayNote(usd, part, others = []) {
+    if (!part || !usd) return '';
+    const ex = Math.round(Number(usd.excess) || 0);   // сдача, округлённая до нуля, не печатается
+    const line = 'Получено ' + formatUsd(part.usd) + ' по курсу ' + formatRate(part.rate) + ' = ' + fmtPrice(usd.value) + ' сум'
+        + (ex >= 1 ? (usd.leftover === 'deposit' ? ', на депозит ' : ', сдача ') + fmtPrice(ex) + ' сум' : '');
+    return [...others.map((o) => (METHOD_RU[o.method] || o.method) + ' ' + fmtPrice(o.amount) + ' сум'), line].join(' + ');
 }
 
 function voidModal(root, inv) {
@@ -1777,6 +2122,7 @@ export async function renderCashierHead(container) {
                     h('th', null, 'Cashier'), h('th', null, 'Opened'), h('th', null, 'Closed'),
                     h('th', { style: { textAlign: 'right' } }, 'Float'),
                     h('th', { style: { textAlign: 'right' } }, 'Expected'),
+                    h('th', { style: { textAlign: 'right' } }, '$'),   // USD_PAY_V1
                     h('th', { style: { textAlign: 'right' } }, 'Counted'),
                     h('th', { style: { textAlign: 'right' } }, 'Over/Short'),
                     h('th', null, 'Status'),
@@ -1789,7 +2135,7 @@ export async function renderCashierHead(container) {
 
     loadUnassignedCash(unassignedWrap);
 
-    tbody.appendChild(h('tr', null, h('td', { colspan: '8', style: { textAlign: 'center', padding: '20px', color: 'var(--ink-500)' } }, 'Loading…')));
+    tbody.appendChild(h('tr', null, h('td', { colspan: '9', style: { textAlign: 'center', padding: '20px', color: 'var(--ink-500)' } }, 'Loading…')));
     let rows = [];
     try {
         const { data, error } = await supabase.from('cash_shifts')
@@ -1798,11 +2144,11 @@ export async function renderCashierHead(container) {
         rows = data || [];
     } catch (e) {
         clear(tbody);
-        tbody.appendChild(h('tr', null, h('td', { colspan: '8', style: { textAlign: 'center', padding: '18px', color: 'var(--crit-600)' } }, 'Failed to load: ' + ((e && e.message) || e))));
+        tbody.appendChild(h('tr', null, h('td', { colspan: '9', style: { textAlign: 'center', padding: '18px', color: 'var(--crit-600)' } }, 'Failed to load: ' + ((e && e.message) || e))));
         return;
     }
     clear(tbody);
-    if (!rows.length) { tbody.appendChild(h('tr', null, h('td', { colspan: '8', style: { textAlign: 'center', padding: '20px', color: 'var(--ink-500)' } }, 'No shifts yet.'))); return; }
+    if (!rows.length) { tbody.appendChild(h('tr', null, h('td', { colspan: '9', style: { textAlign: 'center', padding: '20px', color: 'var(--ink-500)' } }, 'No shifts yet.'))); return; }
     for (const s of rows) {
         const os = s.over_short;
         const osCell = s.status === 'closed'
@@ -1814,6 +2160,7 @@ export async function renderCashierHead(container) {
             h('td', null, s.closed_at ? fmtDateTime(s.closed_at) : '—'),
             h('td', { style: { textAlign: 'right' } }, fmtPrice(s.opening_float)),
             h('td', { style: { textAlign: 'right' } }, s.expected_amount != null ? fmtPrice(s.expected_amount) : '—'),
+            h('td', { style: { textAlign: 'right' } }, s.expected_usd == null ? '—' : formatUsd(s.expected_usd)),   // USD_PAY_V1
             h('td', { style: { textAlign: 'right' } }, s.counted_amount != null ? fmtPrice(s.counted_amount) : '—'),
             h('td', { style: { textAlign: 'right' } }, osCell),
             h('td', null, Tag(s.status === 'open' ? 'Open' : 'Closed', { kind: s.status === 'open' ? 'ok' : '', dot: true })),
@@ -1943,3 +2290,11 @@ function openAcceptDepositModal(d, root) {
 // деньги в ящик смены или нет.
 export const __test_openAcceptDepositModal = openAcceptDepositModal;
 export const __test_DEP_METHODS = DEP_METHODS;
+export const __test_payModal = payModal;   // USD_PAY_V1
+export const __test_usdNote = usdPayNote;
+export const __test_state = state;
+export const __test_kpiTiles = kpiTiles;   // USD_PAY_V1
+export const __test_moveModal = moveModal;
+export const __test_xReportModal = xReportModal;
+export const __test_printReportDoc = printReportDoc;
+export const __test_reprintCheck = (inv) => reprintCheck(inv);

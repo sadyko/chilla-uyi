@@ -227,3 +227,19 @@ test('deleting an unknown employee is a 404, not a silent success', async (t) =>
   assert.equal((await call(base, cookie, '/999999', 'DELETE')).status, 404);
   assert.equal((await call(base, cookie, '/999999/delete-check')).status, 404);
 });
+
+test('сотрудник, вписавший ручной курс доллара, не удаляется — отказ, а не 500', async (t) => {
+  const { db, server, base } = await startServer();
+  t.after(() => { server.close(); db.close(); });
+  const cookie = await loginAdmin(base);
+  const emp = await addStaff(base, cookie, 'a.rate', 'admin');
+  db.prepare("INSERT INTO fx_rates (day, buy, source, saved_by) VALUES ('2026-12-23', 12000, 'manual', ?)").run(emp.id);
+
+  const chk = await call(base, cookie, `/${emp.id}/delete-check`);
+  assert.equal(chk.json.deletable, false);
+  assert.deepEqual(chk.json.blocking.map((b) => b.table), ['fx_rates']);
+  const del = await call(base, cookie, `/${emp.id}`, 'DELETE');
+  assert.equal(del.status, 409);
+  assert.match(del.json.error.message, /курсы доллара: 1/);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM users WHERE id = ?').get(emp.id).n, 1);
+});

@@ -13,6 +13,7 @@
 import { localDate, inLocalRange, today } from '../domain/day.js';
 import { outstandingWhere } from '../domain/money.js';
 import { INFLOW_SQL, METHOD_RU } from '../../../public/js/shared/payment-methods.js';
+import { formatUsd } from '../../../public/js/shared/fx.js';   // USD_PAY_V1
 import { CORPORATE_KINDS, GOVERNMENT_KINDS } from '../rpc/reports.js';   // DAILY_REPORT_COVERAGE_V1
 
 const round0 = (n) => Math.round(Number(n) || 0);
@@ -97,7 +98,7 @@ export function collectDailyReport(db, day) {
        FROM payments WHERE ${INFLOW_SQL} AND ${inLocalRange('paid_at')}`, d, d);
 
   const byMethod = db.prepare(
-    `SELECT method, COALESCE(SUM(amount),0) s
+    `SELECT method, COALESCE(SUM(amount),0) s, COALESCE(SUM(usd_amount),0) u
        FROM payments WHERE ${INFLOW_SQL} AND ${inLocalRange('paid_at')}
       GROUP BY method ORDER BY s DESC`).all(d, d);
 
@@ -132,7 +133,7 @@ export function collectDailyReport(db, day) {
   return {
     day: d,
     money: { total: round0(money.total), payments: money.n || 0 },
-    byMethod: byMethod.map((r) => ({ method: r.method, total: round0(r.s) })),
+    byMethod: byMethod.map((r) => ({ method: r.method, total: round0(r.s), usd: Math.round((r.u || 0) * 100) / 100 })),
     invoices_paid: invoices.n || 0,
     debt: { total: round0(debt.s), invoices: debt.n || 0 },
     visits: visits.n || 0,
@@ -188,7 +189,7 @@ export function formatDailyReport(r) {
   L.push('');
   L.push(`💰 <b>Принято за день: ${money(r.money.total)} сум</b>`);
   for (const m of r.byMethod.filter((x) => x.total > 0)) {
-    L.push(`     ${METHOD_RU[m.method] || m.method} — ${money(m.total)}`);
+    L.push(`     ${METHOD_RU[m.method] || m.method} — ${money(m.total)}${m.usd ? ` (${formatUsd(m.usd)})` : ''}`);
   }
   if (r.invoices_paid) L.push(`     счетов закрыто — ${r.invoices_paid}`);
 

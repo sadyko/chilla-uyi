@@ -73,3 +73,10 @@ test('«Сумма» и «Доля врача» рядом со «Ставкой
   assert.equal(isSummableHeader('Выплата реферала'), true);
   assert.equal(isSummableHeader('% реферала'), false);
 });
+
+// USD_PAY_V1 — курс не складывается, доллары складываются.
+test('курс не складывается, деньги и доллары складываются', () => {
+  assert.equal(isSummableHeader('Курс'), false);
+  assert.equal(isSummableHeader('Приход, сум'), true);
+  assert.equal(isSummableHeader('$'), true);
+});

@@ -29,6 +29,7 @@ const REPORT_CALLS = [
   ['owner_report', {}],
   ['doctor_salary_detail', { doctor_id: 1 }],
   ['cashier_report', {}],
+  ['cashier_monthly', {}],
   ['callcenter_report', {}],
 ];
 

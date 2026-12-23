@@ -200,6 +200,7 @@ async function main() {
     EASYMED_ROOT: root + path.sep,
     EASYMED_DATA_DIR: L.dataDir,
     PORT: String(appPort), SITE_PORT: String(sitePort), LIS_PORT: String(lisPort),
+    FX_FETCH: '0',   // FX_RATE_V1 — смоук не ходит на ofb.uz
     SMOKE_FENCE_LOG: fenceLog,
     SMOKE_PORT_MAP: JSON.stringify({ [LOCK_PORT]: lockPort }),
   });

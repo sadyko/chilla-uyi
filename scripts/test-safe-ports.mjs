@@ -66,3 +66,28 @@ if (!net.Server.prototype.listen.__testSafePorts) {
   listen.__testSafePorts = true;
   net.Server.prototype.listen = listen;
 }
+
+// TEST_NO_NETWORK_V1
+// Тесты не должны ходить в интернет: один забытый RPC (например fx_fetch_now) на
+// каждом `npm test` стучался бы на чужой сайт. Оборачиваем fetch: всё, что не на
+// loopback, отклоняется. Тест, который ставит свою заглушку в globalThis.fetch,
+// просто заменяет обёртку — ему это не мешает.
+if (typeof globalThis.fetch === 'function' && !globalThis.fetch.__testNoNetwork) {
+  const realFetch = globalThis.fetch;
+  const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+  const hostOf = (input) => {
+    try {
+      const raw = typeof input === 'string' ? input : (input && input.url) || String(input);
+      return new URL(raw).hostname;
+    } catch { return String(input); }
+  };
+  const guarded = function (input, ...rest) {
+    const host = hostOf(input);
+    if (!LOOPBACK.has(host.toLowerCase())) {
+      return Promise.reject(new Error(`test tried to reach the network: ${host}`));
+    }
+    return realFetch.call(this, input, ...rest);
+  };
+  guarded.__testNoNetwork = true;
+  globalThis.fetch = guarded;
+}

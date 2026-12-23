@@ -7,6 +7,7 @@ import { isLocalToday, localDate, today } from '../domain/day.js';
 import { outstandingWhere } from '../domain/money.js';
 import { assertTransition } from '../domain/lifecycle.js';
 import { hasAnyRole } from '../roles.js';
+import { USD_MAX } from '../../../public/js/shared/fx.js';   // USD_PAY_V1
 import { countsAsInflow, inflowSql } from '../../../public/js/shared/payment-methods.js';   // DEPOSIT_REVENUE_V1
 
 export class RpcError extends Error {
@@ -56,19 +57,19 @@ export function autoCloseStaleShifts(db) {
   `).all();
   const run = db.transaction(() => {
     for (const shift of stale) {
-      const cashSum = db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE shift_id=? AND method='cash'").get(shift.id).s;
-      const moves = movementTotals(db, shift.id);
-      const expected = round2(shift.opening_float + cashSum + moves.cash_in - moves.cash_out);
+      const d = drawerFor(db, shift);   // USD_PAY_V1
+      const expected = d.uzs;
       db.prepare(`
         UPDATE cash_shifts
         SET status = 'closed',
             closed_at = strftime('%Y-%m-%dT%H:%M:%SZ', datetime(date(opened_at, 'localtime'), '+1 day', 'utc')),
             counted_amount = ?,
             expected_amount = ?,
+            expected_usd = ?,
             over_short = 0,
             notes = CASE WHEN notes IS NULL OR notes = '' THEN ? ELSE notes || ' · ' || ? END
         WHERE id = ? AND status = 'open'
-      `).run(expected, expected, 'Закрыта автоматически (конец дня 00:00)', 'Закрыта автоматически (конец дня 00:00)', shift.id);
+      `).run(expected, expected, d.usd, 'Закрыта автоматически (конец дня 00:00)', 'Закрыта автоматически (конец дня 00:00)', shift.id);
     }
     return stale.length;
   });
@@ -153,9 +154,8 @@ export function closeCashShift(db, args, user) {
       throw new RpcError('You may only close your own shift.', 403);
     }
 
-    const cashSum = db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE shift_id=? AND method='cash'").get(shiftId).s;
-    const moves = movementTotals(db, shiftId);
-    const expected = round2(shift.opening_float + cashSum + moves.cash_in - moves.cash_out);
+    const d = drawerFor(db, shift);   // USD_PAY_V1
+    const expected = d.uzs;
     const overShort = round2(countedAmount - expected);
 
     db.prepare(`
@@ -164,10 +164,11 @@ export function closeCashShift(db, args, user) {
           closed_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
           counted_amount = ?,
           expected_amount = ?,
+          expected_usd = ?,
           over_short = ?,
           notes = ?
       WHERE id = ?
-    `).run(countedAmount, expected, overShort, notes, shiftId);
+    `).run(countedAmount, expected, d.usd, overShort, notes, shiftId);
 
     return { shift: db.prepare('SELECT * FROM cash_shifts WHERE id = ?').get(shiftId) };
   });
@@ -176,13 +177,40 @@ export function closeCashShift(db, args, user) {
 }
 
 // SUM of drawer movements («Внести»/«Изъять») for a shift.
+// USD_PAY_V1 — движения считаются по валюте: старые строки миграция 114 сделала
+// сумовыми ('UZS'), долларовые (currency 'USD') хранят amount в долларах.
 function movementTotals(db, shiftId) {
   const r = db.prepare(`
-    SELECT COALESCE(SUM(CASE WHEN kind='in'  THEN amount END), 0) AS cash_in,
-           COALESCE(SUM(CASE WHEN kind='out' THEN amount END), 0) AS cash_out
+    SELECT COALESCE(SUM(CASE WHEN kind='in'  AND currency='UZS' THEN amount END), 0) AS cash_in,
+           COALESCE(SUM(CASE WHEN kind='out' AND currency='UZS' THEN amount END), 0) AS cash_out,
+           COALESCE(SUM(CASE WHEN kind='in'  AND currency='USD' THEN amount END), 0) AS usd_in,
+           COALESCE(SUM(CASE WHEN kind='out' AND currency='USD' THEN amount END), 0) AS usd_out
       FROM cash_movements WHERE shift_id = ?
   `).get(shiftId);
-  return { cash_in: round2(r.cash_in), cash_out: round2(r.cash_out) };
+  return { cash_in: round2(r.cash_in), cash_out: round2(r.cash_out), usd_in: round2(r.usd_in), usd_out: round2(r.usd_out) };
+}
+
+// USD_PAY_V1 — что ДОЛЖНО лежать в ящике, сумы и доллары отдельно. Одна формула
+// на весь модуль: раньше «старт + наличные + внесения − изъятия» была переписана
+// пять раз, а сдачу сумами с долларовой оплаты пришлось бы вычитать в каждом.
+//   сумы    = старт + наличные платежи − сдача сумами + внесения − изъятия (UZS)
+//   доллары = доллары принятых платежей + внесения − изъятия (USD)
+// Возвраты долларовых платежей — строки 'cash' (billing.js), они уже в «наличных».
+export function drawerFor(db, shift) {
+  const p = db.prepare(`
+    SELECT COALESCE(SUM(CASE WHEN method='cash' THEN amount END), 0)     AS cash,
+           COALESCE(SUM(CASE WHEN method='usd'  THEN change_uzs END), 0) AS change_uzs,
+           COALESCE(SUM(CASE WHEN method='usd'  THEN usd_amount END), 0) AS usd
+      FROM payments WHERE shift_id = ?
+  `).get(shift.id);
+  const m = movementTotals(db, shift.id);
+  return {
+    uzs: round2(Number(shift.opening_float || 0) + p.cash - p.change_uzs + m.cash_in - m.cash_out),
+    usd: round2(p.usd + m.usd_in - m.usd_out),
+    change_uzs: round2(p.change_uzs),
+    usd_received: round2(p.usd),
+    moves: m,
+  };
 }
 
 // DEPOSIT_REVENUE_V1 — «кошелёк» показываем отдельной строкой, но в ИТОГ смены
@@ -191,7 +219,7 @@ function movementTotals(db, shiftId) {
 // которой в кассе никогда не было.
 function paymentTotals(db, shiftId) {
   const rows = db.prepare('SELECT method, COALESCE(SUM(amount),0) s, COUNT(*) n FROM payments WHERE shift_id=? GROUP BY method').all(shiftId);
-  const totals = { cash: 0, card: 0, transfer: 0, acquiring: 0, wallet: 0, total: 0, count: 0 };
+  const totals = { cash: 0, card: 0, transfer: 0, acquiring: 0, wallet: 0, usd: 0, total: 0, count: 0 };
   for (const row of rows) {
     if (Object.prototype.hasOwnProperty.call(totals, row.method)) {
       totals[row.method] = round2(row.s);
@@ -214,9 +242,9 @@ export function cashShiftSummary(db, args, user) {
   }
 
   const totals = paymentTotals(db, shift.id);
-  const moves = movementTotals(db, shift.id);
-  // Остаток наличных = старт смены + приход наличных (оплаты + внесения) − расход.
-  const expectedDrawer = round2(shift.opening_float + totals.cash + moves.cash_in - moves.cash_out);
+  // Остаток наличных = старт смены + приход наличных (оплаты + внесения) − расход
+  // − сдача сумами с долларов (USD_PAY_V1: формула одна, drawerFor).
+  const d = drawerFor(db, shift);
 
   const branch = shift.branch_id
     ? db.prepare('SELECT name FROM branches WHERE id = ?').get(shift.branch_id)
@@ -224,9 +252,12 @@ export function cashShiftSummary(db, args, user) {
 
   return {
     shift, totals,
-    cash_in: moves.cash_in,
-    cash_out: moves.cash_out,
-    expected_drawer: expectedDrawer,
+    cash_in: d.moves.cash_in,
+    cash_out: d.moves.cash_out,
+    expected_drawer: d.uzs,
+    // USD_PAY_V1 — доллары в ящике и откуда они
+    expected_usd: d.usd, usd_received: d.usd_received, change_uzs: d.change_uzs,
+    usd_in: d.moves.usd_in, usd_out: d.moves.usd_out,
     cashier_name: (db.prepare('SELECT full_name, username FROM users WHERE id = ?').get(shift.cashier_id) || {}).full_name || null,
     branch_name: branch ? branch.name : null,
   };
@@ -246,6 +277,14 @@ export function cashMove(db, args, user) {
     throw new RpcError('amount must be a positive finite number (capped at 1e12).', 400);
   }
   const amount = round2(rawAmount);
+  // USD_PAY_V1 — валюта движения: сумы по умолчанию, 'USD' — доллары (amount в долларах).
+  const currency = args && args.currency !== undefined && args.currency !== null ? args.currency : 'UZS';
+  if (currency !== 'UZS' && currency !== 'USD') throw new RpcError('Неизвестная валюта: ' + currency, 400);
+  // Доллары — купюры, целые (как и в оплате).
+  // Проверяем сумму как прислали, до округления: 10.004 не должно стать $10.
+  if (currency === 'USD' && (!Number.isInteger(rawAmount) || rawAmount < 1 || rawAmount > USD_MAX)) {
+    throw new RpcError('Доллары — целое число от 1 до 100 000.', 400);
+  }
   const article = String((args && args.article) || '').slice(0, 200);
   const note = String((args && args.note) || '').slice(0, 500);
 
@@ -255,17 +294,18 @@ export function cashMove(db, args, user) {
       throw new RpcError('Нет открытой смены — откройте смену, чтобы двигать наличные.', 400);
     }
     if (kind === 'out') {
-      const cashSum = db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE shift_id=? AND method='cash'").get(shift.id).s;
-      const moves = movementTotals(db, shift.id);
-      const drawer = round2(shift.opening_float + cashSum + moves.cash_in - moves.cash_out);
-      if (amount > drawer) {
-        throw new RpcError(`В кассе только ${drawer} — изъять ${amount} нельзя.`, 400);
+      const d = drawerFor(db, shift);
+      const have = currency === 'USD' ? d.usd : d.uzs;
+      if (amount > have) {
+        throw new RpcError(currency === 'USD'
+          ? `В кассе только $${have} — изъять $${amount} нельзя.`
+          : `В кассе только ${have} — изъять ${amount} нельзя.`, 400);
       }
     }
     const info = db.prepare(`
-      INSERT INTO cash_movements (shift_id, kind, amount, article, note, created_by)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(shift.id, kind, amount, article, note, user.id);
+      INSERT INTO cash_movements (shift_id, kind, amount, article, note, created_by, currency)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(shift.id, kind, amount, article, note, user.id, currency);
     return { movement: db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(info.lastInsertRowid) };
   });
 
@@ -299,9 +339,9 @@ export function shiftReport(db, args, user) {
   }
 
   const totals = paymentTotals(db, shift.id);
-  const moves = movementTotals(db, shift.id);
+  const d = drawerFor(db, shift);   // USD_PAY_V1
   const payments = db.prepare(`
-    SELECT p.paid_at, p.amount, p.method,
+    SELECT p.paid_at, p.amount, p.method, p.usd_amount, p.fx_rate, p.change_uzs,
            i.invoice_number AS invoice, pt.full_name AS patient
       FROM payments p
       JOIN invoices i ON i.id = p.invoice_id
@@ -313,9 +353,11 @@ export function shiftReport(db, args, user) {
 
   return {
     shift, totals, payments, movements,
-    cash_in: moves.cash_in,
-    cash_out: moves.cash_out,
-    expected_drawer: round2(shift.opening_float + totals.cash + moves.cash_in - moves.cash_out),
+    cash_in: d.moves.cash_in,
+    cash_out: d.moves.cash_out,
+    expected_drawer: d.uzs,
+    expected_usd: d.usd, usd_received: d.usd_received, change_uzs: d.change_uzs,   // USD_PAY_V1
+    usd_in: d.moves.usd_in, usd_out: d.moves.usd_out,
     cashier_name: (db.prepare('SELECT full_name FROM users WHERE id = ?').get(shift.cashier_id) || {}).full_name || null,
   };
 }

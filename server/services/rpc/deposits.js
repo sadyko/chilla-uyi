@@ -88,6 +88,48 @@ export function createDeposit(db, args, user) {
   return run();
 }
 
+// DEPOSIT_REVENUE_V1 / USD_PAY_V1 — принятый депозит — это выручка с документом:
+// счёт DEP-…, позиция и платёж. Один помощник на оба пути (окно депозита и
+// остаток долларовой оплаты), чтобы второй путь не завёл свою копию правил.
+function bookDepositInvoice(db, dep, user, shiftId, { method, usd = null, rate = null }) {
+  const amount = round2(dep.amount);
+  const now = db.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now') n").get().n;
+  const invoiceId = db.prepare(`
+    INSERT INTO invoices
+      (invoice_number, visit_id, patient_id, branch_id, subtotal, discount_amount,
+       total_amount, paid_amount, status, created_by, paid_at)
+    VALUES (?, NULL, ?, ?, ?, 0, ?, ?, 'paid', ?, ?)`)
+    .run(dep.deposit_number, dep.patient_id, dep.branch_id || null, amount, amount, amount, user.id, now)
+    .lastInsertRowid;
+  db.prepare(`
+    INSERT INTO invoice_items (invoice_id, service_id, description, quantity, unit_price, total)
+    VALUES (?, NULL, ?, 1, ?, ?)`)
+    .run(invoiceId, 'Депозит (предоплата) ' + (dep.deposit_number || ''), amount, amount);
+  db.prepare(`
+    INSERT INTO payments (invoice_id, amount, method, cashier_id, shift_id, notes, usd_amount, fx_rate)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(invoiceId, amount, method, user.id, shiftId, 'Депозит ' + (dep.deposit_number || ''), usd, rate);
+  db.prepare('UPDATE patient_deposits SET invoice_id = ? WHERE id = ?').run(invoiceId, dep.id);
+  return invoiceId;
+}
+
+// USD_PAY_V1 — остаток долларовой оплаты сразу ложится на депозит пациента:
+// принятый (received) депозит со своим номером и счётом, способ 'usd'.
+// Вызывается ВНУТРИ транзакции оплаты (billing.js), поэтому своей не открывает.
+export function receiveDollarDeposit(db, { patientId, branchId, amount, usd, rate, note }, user, shiftId) {
+  const who = String(user.full_name || user.username || '');
+  const depId = db.prepare(`
+    INSERT INTO patient_deposits
+      (deposit_number, patient_id, branch_id, amount, method, status, notes,
+       created_by, created_by_name, received_by, received_by_name, received_at)
+    VALUES (?, ?, ?, ?, 'usd', 'received', ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))`)
+    .run(nextDepositNumber(db), patientId, branchId || null, round2(amount), String(note || '').slice(0, 500),
+         user.id, who, user.id, who).lastInsertRowid;
+  const dep = db.prepare('SELECT * FROM patient_deposits WHERE id = ?').get(depId);
+  bookDepositInvoice(db, dep, user, shiftId, { method: 'usd', usd, rate });
+  return db.prepare('SELECT * FROM patient_deposits WHERE id = ?').get(depId);
+}
+
 export function acceptDeposit(db, args, user) {
   requireRole(user, ACCEPT_ROLES);
   const a = args || {};
@@ -131,27 +173,7 @@ export function acceptDeposit(db, args, user) {
     const shift = db.prepare("SELECT * FROM cash_shifts WHERE cashier_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id);
     if (!shift) throw new RpcError('Нет открытой смены — откройте смену, чтобы принять депозит.', 400);
 
-    const amount = round2(dep.amount);
-    const now = db.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now') n").get().n;
-    const invInfo = db.prepare(`
-      INSERT INTO invoices
-        (invoice_number, visit_id, patient_id, branch_id, subtotal, discount_amount,
-         total_amount, paid_amount, status, created_by, paid_at)
-      VALUES (?, NULL, ?, ?, ?, 0, ?, ?, 'paid', ?, ?)`)
-      .run(dep.deposit_number, dep.patient_id, dep.branch_id || null, amount, amount, amount, user.id, now);
-    const invoiceId = invInfo.lastInsertRowid;
-
-    db.prepare(`
-      INSERT INTO invoice_items (invoice_id, service_id, description, quantity, unit_price, total)
-      VALUES (?, NULL, ?, 1, ?, ?)`)
-      .run(invoiceId, 'Депозит (предоплата) ' + (dep.deposit_number || ''), amount, amount);
-
-    db.prepare(`
-      INSERT INTO payments (invoice_id, amount, method, cashier_id, shift_id, notes)
-      VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(invoiceId, amount, method, user.id, shift.id, 'Депозит ' + (dep.deposit_number || ''));
-
-    db.prepare('UPDATE patient_deposits SET invoice_id = ? WHERE id = ?').run(invoiceId, dep.id);
+    const invoiceId = bookDepositInvoice(db, dep, user, shift.id, { method });
 
     return {
       deposit: db.prepare('SELECT * FROM patient_deposits WHERE id = ?').get(dep.id),
@@ -248,7 +270,8 @@ export function refundDeposit(db, args, user) {
       db.prepare(`
         INSERT INTO payments (invoice_id, amount, method, cashier_id, shift_id, notes)
         VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(dep.invoice_id, -amount, (dep.method || 'cash'), user.id, shift.id,
+        // USD_PAY_V1 — депозит, принятый долларами, возвращается сумами (как и платёж).
+        .run(dep.invoice_id, -amount, (dep.method === 'usd' ? 'cash' : (dep.method || 'cash')), user.id, shift.id,
              'Возврат депозита ' + (dep.deposit_number || ''));
 
       // Счёт депозита закрыт возвратом — полным или частичным.

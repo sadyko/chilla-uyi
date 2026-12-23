@@ -19,6 +19,7 @@ export const METHOD_RU = {
     acquiring: 'Эквайринг',
     // DEPOSIT_REVENUE_V1 — оплата с депозитного баланса пациента.
     wallet:    'Кошелёк',
+    usd:       'Доллары',   // USD_PAY_V1 — приход денег, как наличные (в NON_CASH_INFLOW его нет)
 };
 
 // DEPOSIT_REVENUE_V1 — «кошелёк» это НЕ новые деньги.

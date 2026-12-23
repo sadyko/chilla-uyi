@@ -163,6 +163,9 @@ const GROUPS = [
             { label: 'Компании-плательщики',       desc: 'Страховые, корпоративные и государственные плательщики', icon: 'Coins', live: true, action: () => openSection('payers') },
             { label: 'Страховые полисы',           desc: 'Программы покрытия и % покрытия по плательщикам', icon: 'Doc',   live: true, action: () => openSection('payer_policies') },
             { label: 'Провайдеры онлайн-платежей', desc: 'Payme, Click, Uzum — комиссии клиники', icon: 'Coins', live: true, action: () => openSection('payment_providers') },
+            // FX_RATE_V1 — курс доллара OFB для оплаты в долларах и отчётов кассы.
+            { label: 'Курс доллара', desc: 'Курс OFB для оплаты в долларах и отчётов кассы', icon: 'Coins', live: true, adminOnly: true,
+              action: () => import('./fx-settings.js?v=fx1').then((m) => m.openFxSettings()) },
         ],
     },
     // MEDREPS_V1 — группа «Направления» («Список источников», «Категории
@@ -216,6 +219,16 @@ const GROUPS = [
 
 let hubQuery = '';
 
+// adminOnly — пункт, который сервер отдаёт только администратору (роль или
+// дополнительная роль, как effectiveRoles на сервере). Остальным его не показываем:
+// иначе они нажмут и получат отказ сервера на английском.
+function isAdminUser() {
+    const u = (typeof window !== 'undefined' && window.easymed && window.easymed.state && window.easymed.state.user) || null;
+    if (!u) return false;
+    return u.role === 'admin' || (Array.isArray(u.extra_roles) && u.extra_roles.includes('admin'));
+}
+const itemAllowed = (it) => !it.adminOnly || isAdminUser();
+
 // «N разделов» — Russian needs 3 plural forms, so build the count outside tr()
 // (which keys on whole source strings and cannot interpolate).
 function sectionsLabel(n) {
@@ -262,7 +275,7 @@ function renderGrid(grid) {
     // SETTINGS_LIST_V1 — в списке (одна колонка) выравнивать нечего, поэтому
     // сортировки больше нет: группы идут в порядке GROUPS, «Основное» первым.
     const visible = GROUPS
-        .map(group => ({ group, items: q ? group.items.filter(match) : group.items }))
+        .map(group => ({ group, items: group.items.filter(itemAllowed).filter(match) }))
         .filter(x => x.items.length);
     // Кнопка «Свернуть/Развернуть всё» сверяется с состоянием при КАЖДОЙ
     // перерисовке: иначе, свернув группы по одной, видишь «Свернуть всё» над

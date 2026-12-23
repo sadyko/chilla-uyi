@@ -1,0 +1,194 @@
+// CASHIER_MONTHLY_V1 — касса по дням. Главное свойство: дни складываются ровно
+// в «Отчёт кассира» за тот же период — это одни и те же запросы.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../../db/connection.js';
+import { migrate } from '../../db/migrate.js';
+import { cashierMonthly } from './cashier-monthly.js';
+import { cashierReport } from './cashier-report.js';
+import { today } from '../domain/day.js';
+import { isSummableHeader } from '../../../public/js/admin/views/report-totals.js';
+
+function seed() {
+  const db = openDb(':memory:'); migrate(db);
+  db.prepare("INSERT INTO users (id,username,password_hash,full_name,role) VALUES (1,'k','x','К','cashier')").run();
+  db.prepare("INSERT INTO patients (id, full_name) VALUES (10,'Тестов Тест')").run();
+  return db;
+}
+// Платёж в полдень по UTC: при UTC+5 это тот же местный день.
+function pay(db, day, amount, method = 'cash', usd = null) {
+  const inv = db.prepare(`INSERT INTO invoices (invoice_number, patient_id, total_amount, status) VALUES (?, 10, ?, 'paid')`)
+    .run('INV-' + Math.random(), amount).lastInsertRowid;
+  db.prepare(`INSERT INTO payments (invoice_id, amount, method, cashier_id, paid_at, usd_amount, fx_rate)
+              VALUES (?, ?, ?, 1, ?, ?, ?)`).run(inv, amount, method, day + 'T07:00:00Z', usd, usd ? 12000 : null);
+}
+
+test('строка на каждый день, курс переносится на выходные', () => {
+  const db = seed();
+  db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2026-11-27', 11990, 'ofb'), ('2026-11-30', 12010, 'manual')").run();
+  pay(db, '2026-11-28', 1200000, 'usd', 100);
+  const r = cashierMonthly(db, { from: '2026-11-28', to: '2026-11-30' }, null);
+  assert.deepEqual(r.columns, ['Дата', 'Курс', 'Источник курса', 'Приход, сум', 'Приход: из них $',
+    'Расход, сум', 'Расход: из них $', 'Итог, сум', 'Итог в $']);
+  assert.equal(r.rows.length, 3);
+  assert.deepEqual(r.rows[0], ['28.11.2026', 11990, 'OFB', 1200000, 100, 0, 0, 1200000, 100.08]);
+  assert.equal(r.rows[1][1], 11990);
+  assert.deepEqual(r.rows[2].slice(0, 3), ['30.11.2026', 12010, 'вручную']);
+  db.close();
+});
+
+test('без курса — пусто в «Курс» и «Итог в $»', () => {
+  const db = seed();
+  pay(db, '2026-11-28', 50000);
+  const r = cashierMonthly(db, { from: '2026-11-28', to: '2026-11-28' }, null);
+  assert.deepEqual(r.rows[0], ['28.11.2026', '', '—', 50000, 0, 0, 0, 50000, '']);
+  db.close();
+});
+
+test('дни складываются в «Отчёт кассира» за период', () => {
+  const db = seed();
+  db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2026-11-01', 12000, 'ofb')").run();
+  pay(db, '2026-11-03', 300000); pay(db, '2026-11-03', 1200000, 'usd', 100); pay(db, '2026-11-15', 70000, 'card');
+  const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, created_at) VALUES (?, 'out', 20000, 'Закупка', '2026-11-15T07:00:00Z')").run(sh);
+  // Расход в долларах: в сумах он считается по курсу дня, в $ — как есть.
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency, created_at) VALUES (?, 'out', 30, 'Инкассация', 'USD', '2026-11-20T07:00:00Z')").run(sh);
+  const m = cashierMonthly(db, { from: '2026-11-01', to: '2026-11-30' }, null);
+  const k = cashierReport(db, { from: '2026-11-01', to: '2026-11-30' }, null).kpi;
+  const col = (i) => m.rows.reduce((s, r) => s + (typeof r[i] === 'number' ? r[i] : 0), 0);
+  assert.equal(col(3), k.income);
+  assert.equal(col(4), k.income_usd);
+  assert.equal(col(5), k.expense);
+  assert.equal(col(6), k.expense_usd);
+  assert.equal(col(7), k.net);
+  assert.equal(k.expense, 20000 + 360000);
+  db.close();
+});
+
+test('«Итого» — отдельным полем: курс пуст, «Итог в $» — сумма дней по их курсам', () => {
+  const db = seed();
+  db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2026-11-01', 12000, 'ofb'), ('2026-11-02', 10000, 'ofb')").run();
+  pay(db, '2026-11-01', 1200000); pay(db, '2026-11-02', 1000000);
+  const m = cashierMonthly(db, { from: '2026-11-01', to: '2026-11-02' }, null);
+  assert.equal(m.rows.length, 2, 'в rows итога нет: он не должен удваивать сумму колонок');
+  assert.deepEqual(m.total, ['Итого', '', '', 2200000, 0, 0, 0, 2200000, 200]);
+  db.close();
+});
+
+test('month: "ГГГГ-ММ" даёт весь месяц, как from/to', () => {
+  const db = seed();
+  const a = cashierMonthly(db, { month: '2026-11' }, null);
+  const b = cashierMonthly(db, { from: '2026-11-01', to: '2026-11-30' }, null);
+  assert.equal(a.rows.length, 30);
+  assert.deepEqual(a, b);
+  db.close();
+});
+
+test('период ограничен: не больше 366 дней, конец не позже сегодня', () => {
+  const db = seed();
+  assert.throws(() => cashierMonthly(db, { from: '2020-01-01', to: '2026-01-01' }, null), /366/);
+  assert.throws(() => cashierMonthly(db, { from: 'вчера', to: '2026-01-01' }, null), /ГГГГ/);
+  db.close();
+});
+
+test('несуществующая дата, from > to и плохой месяц отклоняются понятно', () => {
+  const db = seed();
+  assert.throws(() => cashierMonthly(db, { from: '2026-11-31', to: '2026-11-31' }, null), /нет такой даты|нет в календаре/i);
+  assert.throws(() => cashierMonthly(db, { from: '2026-02-31', to: '2026-03-04' }, null), /календаре/);
+  assert.throws(() => cashierMonthly(db, { from: '2026-11-01', to: '2026-02-30' }, null), /календаре/);
+  assert.throws(() => cashierMonthly(db, { from: '2026-11-10', to: '2026-11-09' }, null), /позже/);
+  assert.throws(() => cashierMonthly(db, { month: '2026-13' }, null), /Месяц/);
+  assert.throws(() => cashierMonthly(db, { month: 'ноябрь' }, null), /Месяц/);
+  db.close();
+});
+
+test('без аргументов — текущий месяц, по сегодня', () => {
+  const db = seed();
+  const t = today(db);
+  const r = cashierMonthly(db, {}, null);
+  assert.equal(r.rows.length, Number(t.slice(8, 10)));
+  assert.equal(r.rows[0][0], '01.' + t.slice(5, 7) + '.' + t.slice(0, 4));
+  assert.equal(r.rows[r.rows.length - 1][0], t.slice(8, 10) + '.' + t.slice(5, 7) + '.' + t.slice(0, 4));
+  db.close();
+});
+
+test('конец периода режется по сегодня: будущие дни не показываются', () => {
+  const db = seed();
+  const t = today(db);
+  const r = cashierMonthly(db, { from: t, to: '2099-12-31' }, null);
+  assert.equal(r.rows.length, 1);
+  assert.equal(cashierMonthly(db, { from: '2099-01-01', to: '2099-01-31' }, null).rows.length, 0);
+  db.close();
+});
+
+// Время берём локальное и переводим в UTC: тест верен в любом часовом поясе.
+const localIso = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm).toISOString().slice(0, 19) + 'Z';
+function payAt(db, iso, amount) {
+  const inv = db.prepare("INSERT INTO invoices (invoice_number, patient_id, total_amount, status) VALUES (?, 10, ?, 'paid')")
+    .run('INV-' + Math.random(), amount).lastInsertRowid;
+  db.prepare("INSERT INTO payments (invoice_id, amount, method, cashier_id, paid_at) VALUES (?, ?, 'cash', 1, ?)").run(inv, amount, iso);
+}
+
+test('платежи в 23:50 последнего дня и в 00:10 первого — каждый в своём дне', () => {
+  const db = seed();
+  payAt(db, localIso(2026, 10, 31, 23, 50), 111);
+  payAt(db, localIso(2026, 11, 1, 0, 10), 222);
+  payAt(db, localIso(2026, 11, 30, 23, 50), 333);
+  payAt(db, localIso(2026, 12, 1, 0, 10), 444);
+  const nov = cashierMonthly(db, { month: '2026-11' }, null);
+  assert.equal(nov.rows[0][3], 222);
+  assert.equal(nov.rows[29][3], 333);
+  assert.equal(nov.total[3], 555);
+  db.close();
+});
+
+test('расход в $ в выходной: курс пятницы переносится, сумы по нему', () => {
+  const db = seed();
+  db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2026-11-27', 12345.5, 'ofb')").run();   // пятница
+  const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency, created_at) VALUES (?, 'out', 10, 'Инкассация', 'USD', ?)")
+    .run(sh, localIso(2026, 11, 29, 12, 0));
+  const r = cashierMonthly(db, { from: '2026-11-29', to: '2026-11-29' }, null);
+  assert.deepEqual(r.rows[0], ['29.11.2026', 12345.5, 'OFB', 0, 0, 123455, 10, -123455, -10]);
+  assert.equal(r.expense_usd_unrated, 0);
+  db.close();
+});
+
+test('день без курса с расходом в $: «нет курса», долларов не потеряно', () => {
+  const db = seed();
+  const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency, created_at) VALUES (?, 'out', 50, 'Инкассация', 'USD', ?)")
+    .run(sh, localIso(2026, 11, 3, 12, 0));
+  const r = cashierMonthly(db, { from: '2026-11-02', to: '2026-11-03' }, null);
+  assert.deepEqual(r.rows[0], ['02.11.2026', '', '—', 0, 0, 0, 0, 0, '']);
+  assert.deepEqual(r.rows[1], ['03.11.2026', '', 'нет курса', 0, 0, 0, 50, 0, '']);
+  assert.equal(r.expense_usd_unrated, 50);
+  assert.deepEqual(r.total, ['Итого', '', 'нет курса: $50', 0, 0, 0, 50, 0, 0]);
+  db.close();
+});
+
+test('фильтр по филиалу в «Кассе за месяц»: доллары тоже', () => {
+  const db = seed();
+  db.prepare("INSERT OR IGNORE INTO branches (id, name) VALUES (1,'Главный'),(2,'Филиал')").run();
+  db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2000-01-01', 12000, 'ofb')").run();
+  const t = today(db);
+  for (const [branch, usd] of [[1, 100], [2, 50]]) {
+    const inv = db.prepare("INSERT INTO invoices (invoice_number, patient_id, branch_id, total_amount, status) VALUES (?, 10, ?, ?, 'paid')")
+      .run('INV-' + branch, branch, usd * 12000).lastInsertRowid;
+    db.prepare("INSERT INTO payments (invoice_id, amount, method, cashier_id, usd_amount, fx_rate) VALUES (?, ?, 'usd', 1, ?, 12000)")
+      .run(inv, usd * 12000, usd);
+  }
+  const last = (a) => cashierMonthly(db, { from: t, to: t, ...a }, null).rows[0];
+  assert.deepEqual([last({ branch_ids: [1] })[3], last({ branch_ids: [1] })[4]], [1200000, 100]);
+  assert.deepEqual([last({})[3], last({})[4]], [1800000, 150]);
+  db.close();
+});
+
+test('итоги: курс и источник не суммируются, деньги и доллары — да', () => {
+  const db = seed();
+  const { columns } = cashierMonthly(db, { from: '2026-11-01', to: '2026-11-01' }, null);
+  const want = { 'Курс': false, 'Источник курса': false, 'Приход, сум': true, 'Приход: из них $': true,
+    'Расход, сум': true, 'Расход: из них $': true, 'Итог, сум': true, 'Итог в $': true };
+  for (const c of columns.slice(1)) assert.equal(isSummableHeader(c), want[c], c);
+  db.close();
+});

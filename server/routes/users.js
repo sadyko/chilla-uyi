@@ -471,6 +471,7 @@ const STAFF_HISTORY_REFS = [
   { table: 'recommended_services',    columns: ['recommended_by'],            label: 'рекомендации услуг' },
   { table: 'consultation_templates',  columns: ['author_id'],                 label: 'шаблоны консультаций' },
   { table: 'crm_requests',            columns: ['assigned_to', 'created_by'], label: 'заявки CRM' },
+  { table: 'fx_rates',               columns: ['saved_by'],                  label: 'курсы доллара' },   // FX_RATE_V1
 ];
 
 // Rows that only DESCRIBE the employee — their rates, branches, specialties.

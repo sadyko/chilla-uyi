@@ -11,6 +11,8 @@ import { today } from '../domain/day.js';
 import { markVisitArrived } from '../domain/visit-arrival.js';   // VISIT_ARRIVED_V1
 import { releaseReservationsOnPayment } from '../domain/reservation-release.js';   // RESERVED_PAID_IS_ARRIVAL_V1
 import { issueQueueNumbers } from './queue.js';
+import { parseRate, parseUsd, usdValue, splitDollarTender, leftoverForced } from '../../../public/js/shared/fx.js';   // USD_PAY_V1
+import { receiveDollarDeposit, depositBalance } from './deposits.js';   // USD_PAY_V1
 
 export class RpcError extends Error {
   constructor(msg, status = 400) {
@@ -24,7 +26,7 @@ const PAYMENT_ROLES = ['admin', 'cashier'];
 // DEPOSIT_REVENUE_V1 — 'wallet' — оплата с депозитного баланса пациента. Это
 // НЕ приход денег: они пришли раньше, когда касса приняла депозит. Способ
 // исключён из выручки и из итога смены (см. shared/payment-methods.js).
-const PAYMENT_METHODS = ['cash', 'card', 'transfer', 'acquiring', 'wallet'];   // CASHIER_DESIGN_V2 — эквайринг (Payme/Click terminal)
+const PAYMENT_METHODS = ['cash', 'card', 'transfer', 'acquiring', 'wallet', 'usd'];   // CASHIER_DESIGN_V2 — эквайринг (Payme/Click terminal); USD_PAY_V1 — доллары
 
 function requireRole(user, allowed) {
   // MULTI_ROLE_SERVER_V1 — extras count too, not the primary role alone.
@@ -35,6 +37,13 @@ function requireRole(user, allowed) {
 
 function round2(n) {
   return Math.round(n * 100) / 100;
+}
+
+// USD_PAY_V1 — деньги, пришедшие долларами, возвращаются СУМАМИ из кассы:
+// центов купюрами не отдать, а после сдачи сумами «вернуть доллары» неоднозначно.
+// Строка возврата — наличные: она уменьшает сумовый ящик, доллары остаются.
+function refundMethodFor(method) {
+  return method === 'usd' ? 'cash' : method;
 }
 
 function isPositiveInt(v) {
@@ -281,6 +290,15 @@ function crmArrived(db, invoice) {
 export function recordPayment(db, args, user) {
   requireRole(user, PAYMENT_ROLES);
 
+  // USD_PAY_V1 — у долларов своя арифметика (курс, сдача, депозит), и живёт она
+  // в ОДНОМ месте — record_payment_split. Одиночная оплата долларами — та же
+  // раздельная оплата из одной строки.
+  if (args && args.method === 'usd') {
+    return recordPaymentSplit(db, { invoice_id: args.invoice_id, tenders: [{
+      method: 'usd', usd: args.usd, rate: args.rate, leftover: args.leftover, notes: args.notes }],
+      expected_balance: args.expected_balance }, user);
+  }
+
   const amount = args && args.amount;
   if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
     throw new RpcError('amount must be a positive number.', 400);
@@ -423,19 +441,39 @@ export function recordPaymentSplit(db, args, user) {
     throw new RpcError('tenders must be a non-empty array (max 5).', 400);
   }
   const tenders = raw.map((t, i) => {
-    const amount = t && t.amount;
-    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
-      throw new RpcError(`tender ${i + 1}: amount must be a positive number.`, 400);
-    }
-    const amt = round2(amount);
     const method = t && t.method !== undefined ? t.method : 'cash';
     if (!PAYMENT_METHODS.includes(method)) {
       throw new RpcError(`tender ${i + 1}: unknown method: ${method}`, 400);
     }
     const notes = typeof (t && t.notes) === 'string' ? t.notes.slice(0, 200) : '';
-    return { amt, method, notes };
+    // USD_PAY_V1 — у долларов сумма в сумах НЕ принимается от клиента: её
+    // считает сервер из долларов и курса.
+    if (method === 'usd') {
+      const usd = parseUsd(t.usd);
+      if (usd === null) throw new RpcError(`tender ${i + 1}: сумма в долларах — целое число от 1 до 100 000.`, 400);
+      const rate = parseRate(t.rate);
+      if (rate === null) throw new RpcError(`tender ${i + 1}: курс — число от 1 000 до 100 000.`, 400);
+      const leftover = t.leftover === 'change' || t.leftover === 'deposit' ? t.leftover : null;
+      return { method, usd, rate, leftover, amt: usdValue(usd, rate), notes };
+    }
+    const amount = t && t.amount;
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+      throw new RpcError(`tender ${i + 1}: amount must be a positive number.`, 400);
+    }
+    return { amt: round2(amount), method, notes };
   });
-  const totalTendered = round2(tenders.reduce((s2, t) => s2 + t.amt, 0));
+  if (tenders.filter((t) => t.method === 'usd').length > 1) {
+    throw new RpcError('Доллары — не больше одной строки в оплате.', 400);
+  }
+  // USD_PAY_V1 — остаток, который видело окно оплаты. Присылается с долларами:
+  // сдачу кассир отдаёт по ЕГО расчёту, и если счёт за это время изменился
+  // (услугу заменили, добавили строку), расчёт уже не тот. Не прислали — как раньше.
+  const expectedRaw = args && args.expected_balance;
+  const hasExpected = expectedRaw !== undefined && expectedRaw !== null;
+  const expectedBalance = hasExpected ? Number(expectedRaw) : null;
+  if (hasExpected && (typeof expectedRaw === 'boolean' || !Number.isFinite(expectedBalance))) {
+    throw new RpcError('expected_balance must be a number.', 400);
+  }
 
   const run = db.transaction(() => {
     const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
@@ -445,9 +483,36 @@ export function recordPaymentSplit(db, args, user) {
     }
     const balance = round2(invoice.total_amount - invoice.paid_amount);
     if (balance <= 0) throw new RpcError('invoice already paid (balance due is 0).', 400);
-    if (totalTendered > balance) {
+    if (hasExpected && Math.abs(balance - expectedBalance) >= 0.01) {
+      throw new RpcError('Счёт изменился — откройте окно оплаты заново.', 409);
+    }
+    // USD_PAY_V1 — переплатить можно только долларами: лишнее уходит сдачей
+    // сумами или на депозит. Остальные способы, как и раньше, — не больше остатка.
+    const usdT = tenders.find((t) => t.method === 'usd') || null;
+    const otherSum = round2(tenders.filter((t) => t !== usdT).reduce((s2, t) => s2 + t.amt, 0));
+    if (otherSum > balance) {
       throw new RpcError(`amount exceeds balance due (${balance})`, 400);
     }
+    let usdSplit = null;
+    if (usdT) {
+      usdSplit = splitDollarTender({ usd: usdT.usd, rate: usdT.rate, due: round2(balance - otherSum) });
+      if (usdSplit.credited <= 0) {
+        throw new RpcError('Счёт уже закрыт другими способами — доллары здесь не нужны.', 400);
+      }
+      // Остаток меньше 1 сума (счёт с дробной суммой) — это сдача, выбор не нужен и
+      // депозит на копейки не заводится, что бы ни прислал клиент.
+      // То же, если доллары депозита округляются до $0.00 (остаток в считанные сумы):
+      // счёт DEP с платежом $0 не нужен.
+      if (leftoverForced(usdSplit)) usdT.leftover = 'change';   // то же правило читает окно оплаты (fx.js payPlan)
+      if (usdSplit.excess > 0 && !usdT.leftover) {
+        throw new RpcError('Доллары дают больше остатка: выберите «Сдача сумами» или «На депозит пациента».', 400);
+      }
+      if (usdSplit.excess > 0 && usdT.leftover === 'deposit' && !invoice.patient_id) {
+        throw new RpcError('У счёта нет пациента — положить остаток на депозит нельзя.', 400);
+      }
+      usdT.amt = usdSplit.credited;
+    }
+    const credited = round2(otherSum + (usdT ? usdT.amt : 0));
 
     // WALLET_PAY_V1 — кошелёк в раздельной оплате списывается так же, как в
     // обычной. Без этого «часть кошельком, часть наличными» — а это и есть его
@@ -478,12 +543,25 @@ export function recordPaymentSplit(db, args, user) {
 
     const shiftId = ensureOpenShift(db, user).id;
     const insertPay = db.prepare(`
-      INSERT INTO payments (invoice_id, amount, method, cashier_id, shift_id, notes)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO payments (invoice_id, amount, method, cashier_id, shift_id, notes, usd_amount, fx_rate, change_uzs)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    for (const t of tenders) insertPay.run(invoiceId, t.amt, t.method, user.id, shiftId, t.notes);
+    for (const t of tenders) {
+      if (t !== usdT) { insertPay.run(invoiceId, t.amt, t.method, user.id, shiftId, t.notes, null, null, 0); continue; }
+      const toDeposit = usdSplit.excess > 0 && usdT.leftover === 'deposit';
+      const change = usdSplit.excess > 0 && usdT.leftover === 'change' ? usdSplit.excess : 0;
+      insertPay.run(invoiceId, t.amt, 'usd', user.id, shiftId, t.notes,
+        toDeposit ? usdSplit.usdToBill : usdT.usd, usdT.rate, change);
+    }
+    if (usdT && usdSplit.excess > 0 && usdT.leftover === 'deposit') {
+      receiveDollarDeposit(db, {
+        patientId: invoice.patient_id, branchId: invoice.branch_id || null,
+        amount: usdSplit.excess, usd: usdSplit.usdToDeposit, rate: usdT.rate,
+        note: 'Остаток оплаты в $ по счёту ' + (invoice.invoice_number || ('#' + invoice.id)),
+      }, user, shiftId);
+    }
 
-    const newPaid = round2(invoice.paid_amount + totalTendered);
+    const newPaid = round2(invoice.paid_amount + credited);
     const status = invoiceStatusFor(invoice.total_amount, newPaid, invoice.status);
     if (status === 'paid') {
       db.prepare(`UPDATE invoices SET paid_amount = ?, status = ?, paid_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`)
@@ -511,7 +589,17 @@ export function recordPaymentSplit(db, args, user) {
     // стоит у окошка.
     crmArrived(db, invoice);
 
-    return { invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId) };
+    return {
+      invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId),
+      // Доллары делятся между счётом и депозитом только при депозите; при сдаче
+      // все доллары — в счёте (так же записаны строки платежей).
+      usd: usdT ? {
+        ...usdSplit,
+        usdToBill: usdSplit.excess > 0 && usdT.leftover === 'deposit' ? usdSplit.usdToBill : usdT.usd,
+        usdToDeposit: usdSplit.excess > 0 && usdT.leftover === 'deposit' ? usdSplit.usdToDeposit : 0,
+        leftover: usdSplit.excess > 0 ? usdT.leftover : null,
+      } : null,
+    };
   });
 
   return run();
@@ -741,6 +829,18 @@ export function refundPayment(db, args, user) {
       throw new RpcError(`Максимум к возврату по этому платежу: ${refundable}.`, 400);
     }
 
+    // DEPOSIT_REFUND_CAP_V1 — счёт самого депозита: вернуть можно не больше, чем
+    // ещё лежит на балансе пациента (как в refundDeposit). Деньги, уже
+    // потраченные «Кошельком» на услуги, наличными второй раз не отдают.
+    const depOfInvoice = db.prepare(
+      "SELECT id FROM patient_deposits WHERE invoice_id = ? AND status IN ('received','refunded')").get(invoice.id);
+    if (depOfInvoice) {
+      const left = depositBalance(db, { patient_id: invoice.patient_id }, user).balance;
+      if (amt > left) {
+        throw new RpcError('Депозит уже потрачен: можно вернуть не больше ' + left + ' сум.', 400);
+      }
+    }
+
     // The refund lands in the REFUNDER's own open shift (a cash refund must
     // come out of the drawer that is open now, not the historical one).
     // SHIFT_AUTO_V2, same rule as record_payment: a refund as the first action
@@ -752,7 +852,7 @@ export function refundPayment(db, args, user) {
     db.prepare(`
       INSERT INTO payments (invoice_id, amount, method, cashier_id, shift_id, notes)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(invoice.id, -amt, p.method, user.id, shiftId,
+    `).run(invoice.id, -amt, refundMethodFor(p.method), user.id, shiftId,
       tag + (reason ? ' — ' + reason : ''));
 
     // WALLET_REFUND_V1 — возврат платежа «кошелёк» возвращает деньги НА КОШЕЛЁК.

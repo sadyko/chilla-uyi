@@ -22,7 +22,8 @@ import { labFlagCell, labPosFor, fmtDMY, labSexRu, labRefLines, labRefText, matc
          namedRangeCell, ageYears } from './lab-doc.js?v=labshared1';
 import { analyteIndex, resolveAnalyte, analytesForService } from './lab-analyte-index.js?v=labshared1';   // LAB_BLANK_DESIGNED_V1
 import { openVisitWizard } from './visit-wizard.js?v=sep04c';
-import { printInvoiceCheck } from './receipt-print.js?v=rp4';   // ?v должен совпадать с cashier-desk.js — иначе модуль грузится дважды   // REPRINT_SERVICE_CHECK_V1
+import { METHOD_RU } from '../../shared/payment-methods.js?v=wc1';   // USD_PAY_V1 — общие подписи способов (с «Доллары»), тот же адрес, что у кассы
+import { printInvoiceCheck } from './receipt-print.js?v=rp5';   // ?v должен совпадать с cashier-desk.js — иначе модуль грузится дважды   // REPRINT_SERVICE_CHECK_V1
 import { printableSheet as _printSheet } from './doc-settings.js?v=sep04cut';   // VISIT_WIZARD_LOCAL_V1 — full-screen «Добавить услугу к визиту»
 import { openVisitBillModal } from './visit-bill.js';
 import { patientContractRow } from './patient-contract.js';   // PATIENT_CONTRACT_V1 — договор во вкладке «Документы»
@@ -1521,7 +1522,6 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
             } catch (e) { /* ledger shows invoices only */ }
         }
         const numById = new Map(invoices.map(i => [i.id, i.invoice_number || ('#' + i.id)]));
-        const METHOD_RU = { cash: 'наличные', card: 'карта', transfer: 'перевод', acquiring: 'эквайринг' };
 
         const events = [];
         for (const inv of invoices) {
@@ -1535,7 +1535,7 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
         for (const pay of payRows) {
             events.push({
                 t: pay.paid_at, kind: 'payment',
-                label: 'Оплата · ' + (METHOD_RU[pay.method] || pay.method) + ' · ' + (numById.get(pay.invoice_id) || ''),
+                label: 'Оплата · ' + (METHOD_RU[pay.method] || pay.method).toLowerCase() + ' · ' + (numById.get(pay.invoice_id) || ''),
                 amount: Number(pay.amount || 0),
             });
         }

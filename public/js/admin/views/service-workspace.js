@@ -20,7 +20,7 @@ import { currentClinicId } from '../tenant-tables.js';   // AURORA_CONSULT_TOOLB
 import { BRANCH_BUCKET, signedUrl } from '../storage.js?v=aurora20b';   // SLICED2_PRINT_HEADER (dynamic company name + logo)
 import { printableSheet, loadDocSettings } from './doc-settings.js?v=sep04cut';   // UNIFY_PRINT_V1 — ?v=db9 must match in EVERY importer
 import { renderDesignedVariant } from './doc-variants.js?v=docroom1';   // WYSIWYG_BLANK_V1 — stateless renderer, own ?v is safe (STAMP_ONLY_V1)
-import { openVitalsDialog } from './patient-card.js?v=depacc1';   // CARD_SPEC_V1 — same URL as admin.js (one instance)
+import { openVitalsDialog } from './patient-card.js?v=depacc2';   // CARD_SPEC_V1 — same URL as admin.js (one instance)
 import { serviceGroupLabel } from './service-group.js?v=aug17e';   // SERVICE_GROUPS_V1 — chips must survive a NULL type_id
 
 // AURORA_REAL_VITALS_V1 — the vitals strip is filled async from patient_vitals (see vitalsStrip / loadVitals).

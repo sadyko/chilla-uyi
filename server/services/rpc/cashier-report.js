@@ -15,10 +15,12 @@
 
 import { localDate, inLocalRange } from '../domain/day.js';
 import { inflowSql } from '../../../public/js/shared/payment-methods.js';   // CASH_RECONCILE_V1
+import { rateFor } from './fx-rates.js';   // USD_PAY_V1
 
 const METHOD_RU = {
   cash: 'Наличные', card: 'Карта', acquiring: 'Эквайринг',
   transfer: 'Перечисление', online: 'Онлайн', debt: 'В долг', other: 'Прочее',
+  usd: 'Доллары',   // USD_PAY_V1
 };
 
 const MOVE_RU = {
@@ -53,7 +55,7 @@ export function cashierReport(db, args, _user) {
   // один платёж закрывает счёт целиком, и разносить его по услугам значило бы
   // придумывать, какая часть денег за какую услугу — этого в данных нет.
   const income = db.prepare(`
-    SELECT p.id, p.amount, p.method, ${localDate('p.paid_at')} AS day,
+    SELECT p.id, p.amount, p.method, p.usd_amount, p.fx_rate, ${localDate('p.paid_at')} AS day,
            strftime('%H:%M', p.paid_at, 'localtime') AS at,
            COALESCE(i.invoice_number, '') AS invoice_no,
            COALESCE(pat.full_name, '—')   AS patient,
@@ -84,7 +86,7 @@ export function cashierReport(db, args, _user) {
   const moveBranchSql = branchIds.length
     ? ` AND (sh.branch_id IN (${branchIds.map(() => '?').join(',')}) OR sh.branch_id IS NULL)` : '';
   const expense = db.prepare(`
-    SELECT m.id, m.amount, m.article, m.note, ${localDate('m.created_at')} AS day,
+    SELECT m.id, m.amount, m.article, m.note, m.currency, ${localDate('m.created_at')} AS day,
            strftime('%H:%M', m.created_at, 'localtime') AS at,
            COALESCE(u.full_name, '—') AS author
       FROM cash_movements m
@@ -93,23 +95,52 @@ export function cashierReport(db, args, _user) {
      WHERE m.kind = 'out' AND ${inLocalRange('m.created_at')}${moveBranchSql}
      ORDER BY m.created_at DESC`).all(from, to, ...branchIds);
 
+  // USD_PAY_V1 — долларовый расход оценивается по курсу OFB того дня; без
+  // курса — 0 сумов и пометка, чтобы дыра была видна, а не спрятана.
+  // Это стоит ДО итогов: у движения в $ amount — доллары, и сырым в сумы
+  // его нельзя (50 долларов не 50 сум расхода).
+  const rateMemo = new Map();
+  const dayRate = (day) => {
+    if (!rateMemo.has(day)) { const r = rateFor(db, day); rateMemo.set(day, r ? r.buy : null); }
+    return rateMemo.get(day);
+  };
+  let unrated = 0;   // доллары без единого курса: в сумах они 0, но об этом надо знать
+  for (const r of expense) {
+    if (r.currency === 'USD') {
+      const rate = dayRate(r.day);
+      r.usd = Number(r.amount) || 0;
+      r.rate = rate;
+      r.amount = rate ? Math.round(r.usd * rate) : 0;
+      if (!rate) unrated += r.usd;
+    } else { r.usd = null; r.rate = null; }
+  }
+  const usdCell = (v) => (v == null ? '' : v);
+  const round2 = (n) => Math.round(n * 100) / 100;
+  // amount платежа в $ уже за вычетом сдачи (change_uzs) — это зачтённое в счёт,
+  // поэтому приход в сумах сдачу не включает и отдельно её вычитать не нужно.
+  const incomeUsd = round2(income.reduce((n, r) => n + (r.method === 'usd' ? Number(r.usd_amount) || 0 : 0), 0));
+  const expenseUsd = round2(expense.reduce((n, r) => n + (r.usd || 0), 0));
+
   const incomeTotal = income.reduce((n, r) => n + num(r.amount), 0);
   const expenseTotal = expense.reduce((n, r) => n + num(r.amount), 0);
 
-  const incomeColumns = ['Дата', 'Услуга', 'Врач', 'Пациент', 'Способ оплаты', 'Сумма', 'Счёт', 'Кассир'];
+  const incomeColumns = ['Дата', 'Услуга', 'Врач', 'Пациент', 'Способ оплаты', 'Сумма', '$', 'Курс', 'Счёт', 'Кассир'];
   const incomeRows = income.map((r) => [
     r.day + ' ' + (r.at || ''), r.services || '—', r.doctors || '—', r.patient,
-    METHOD_RU[r.method] || r.method || '—', num(r.amount), r.invoice_no || '—', r.cashier,
+    METHOD_RU[r.method] || r.method || '—', num(r.amount),
+    r.method === 'usd' ? usdCell(r.usd_amount) : '', r.method === 'usd' ? usdCell(r.fx_rate) : '',
+    r.invoice_no || '—', r.cashier,
   ]);
 
   // Колонки «Комментарий» здесь нет намеренно: у движения кассы всего два
   // текстовых поля — article (статья) и note (на что именно). Они уже заняты
   // «Типом расхода» и «На что»; третья колонка могла бы только повторить одно
   // из них, а пустая графа в отчёте читается как потерянные данные.
-  const expenseColumns = ['Дата', 'На что', 'Тип расхода', 'Сумма', 'Провёл'];
+  const expenseColumns = ['Дата', 'На что', 'Тип расхода', 'Сумма', '$', 'Курс', 'Провёл'];
   const expenseRows = expense.map((r) => [
     r.day + ' ' + (r.at || ''), r.note || r.article || '—',
-    MOVE_RU[r.article] || r.article || '—', num(r.amount), r.author,
+    MOVE_RU[r.article] || r.article || '—', num(r.amount),
+    usdCell(r.usd), r.currency === 'USD' ? (r.rate || 'нет курса') : '', r.author,
   ]);
 
   // Плоская выгрузка для кнопки «Скачать Excel» наверху: один лист, где
@@ -119,16 +150,19 @@ export function cashierReport(db, args, _user) {
   // и приход, и расход — иначе владельцу пришлось бы качать два файла и
   // сводить их руками. Расход пишется со знаком минус: в одном столбце «Сумма»
   // приход и расход обязаны складываться в итог, а не спорить друг с другом.
-  const columns = ['Тип', 'Дата', 'Назначение', 'Врач / тип', 'Пациент', 'Способ оплаты', 'Сумма', 'Счёт', 'Провёл'];
+  const columns = ['Тип', 'Дата', 'Назначение', 'Врач / тип', 'Пациент', 'Способ оплаты', 'Сумма', '$', 'Курс', 'Счёт', 'Провёл'];
   const rows = [
     ...income.map((r) => ['Поступление', r.day + ' ' + (r.at || ''), r.services || '—', r.doctors || '—',
-      r.patient, METHOD_RU[r.method] || r.method || '—', num(r.amount), r.invoice_no || '—', r.cashier]),
+      r.patient, METHOD_RU[r.method] || r.method || '—', num(r.amount),
+      r.method === 'usd' ? usdCell(r.usd_amount) : '', r.method === 'usd' ? usdCell(r.fx_rate) : '',
+      r.invoice_no || '—', r.cashier]),
     ...expense.map((r) => ['Расход', r.day + ' ' + (r.at || ''), r.note || r.article || '—',
-      MOVE_RU[r.article] || r.article || '—', '', '', -num(r.amount), '', r.author]),
+      MOVE_RU[r.article] || r.article || '—', '', '', -num(r.amount),
+      r.usd == null ? '' : -r.usd, r.currency === 'USD' ? (r.rate || 'нет курса') : '', '', r.author]),
   ];
 
   return {
-    kpi: { income: incomeTotal, expense: expenseTotal, net: incomeTotal - expenseTotal },
+    kpi: { income: incomeTotal, expense: expenseTotal, net: incomeTotal - expenseTotal, income_usd: incomeUsd, expense_usd: expenseUsd, expense_usd_unrated: round2(unrated) },
     income: { columns: incomeColumns, rows: incomeRows, total: incomeTotal },
     expense: { columns: expenseColumns, rows: expenseRows, total: expenseTotal },
     columns, rows,

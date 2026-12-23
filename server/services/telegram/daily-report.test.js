@@ -68,6 +68,20 @@ test('деньги разложены по способам оплаты', () =>
   db.close();
 });
 
+// USD_PAY_V1 — доллары видны рядом со своей стоимостью в сумах.
+test('доллары в списке способов: сумы и $ рядом', () => {
+  const db = seed();
+  const inv = paid(db, 1200000, 'usd');
+  db.prepare('UPDATE payments SET usd_amount = 100, fx_rate = 12000 WHERE invoice_id = ?').run(inv);
+  paid(db, 300000, 'cash');
+  const rep = collectDailyReport(db, day());
+  assert.equal(rep.byMethod.find((x) => x.method === 'usd').usd, 100);
+  const text = formatDailyReport(rep);
+  assert.match(text, /Доллары — 1\D200\D000[^\n]*\(\$100\)/);
+  assert.doesNotMatch(text, /Наличные — [^\n]*\(\$/, 'у сумовых способов $ не пишется');
+  db.close();
+});
+
 // Услуги без отделения на боевых данных дают самую крупную строку. Прятать её
 // нельзя: отчёт, в котором суммы не сходятся, хуже отсутствующего.
 test('услуги без отделения показаны отдельной строкой, а не спрятаны', () => {
