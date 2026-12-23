@@ -1,0 +1,56 @@
+# Easy-Med Local — fully local project, no server/deploy artifacts.
+
+# --- Secrets guard (none should ever exist in this project) ---
+*.env
+*.env.*
+*.pem
+# Only the two PUBLIC keys are committed. The release private key lives in %USERPROFILE%\.chilla-release
+# (and the CHILLA_RELEASE_KEY secret); the recovery private key only on the owner's offline USB stick.
+!server/updater/release-public-key.pem
+!server/updater/recovery-public-key.pem
+*.key
+*.pfx
+
+# --- Dependencies / build output (regenerable) ---
+node_modules/
+dist/
+build/
+
+# --- OS / editor noise ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# --- Ad-hoc edit backups ---
+*.bak
+*.bak.*
+*bak-*
+
+# --- Local runtime state ---
+data/
+backups/
+
+# --- Not part of this repository ---
+# The analyzer forwarder is a separate program and is never published.
+LIS Forwarder/
+# Stale Claude Code worktree copies.
+.claude/worktrees/
+# One-off patch script, already applied.
+accdep.cjs
+
+# --- Never publish (clinic/patient data, local state) ---
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.log
+.npmrc
+*.tgz
+*.tar.gz
+coverage/
+graphify-out/
+.claude/settings.local.json
+CLAUDE.local.md

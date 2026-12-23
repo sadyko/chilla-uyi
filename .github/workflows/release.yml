@@ -1,0 +1,139 @@
+# UPDATER_V1 — a v* tag on main becomes a signed GitHub Release, and nothing else
+# does. The Chilla clinic PC reads the latest release of this repo anonymously
+# and verifies the Ed25519 signature before unpacking (server/updater/).
+#
+# Only actions/checkout and actions/setup-node (both GitHub's own) run here: a
+# compromised third-party action next to CHILLA_RELEASE_KEY could sign anything.
+# Both are pinned to a full commit sha (the comment names its tag): a tag can be
+# moved to other code, a sha cannot. Publishing uses the preinstalled gh CLI.
+#
+# Two jobs. "test" checks the tag and runs the tests, with a read-only token and
+# no secret. Only once it passes does "release" start: the one job with the
+# environment "release" (the signing secret, the owner's approval) and the one
+# job whose token may write. Neither checkout leaves its token in .git/config
+# (persist-credentials: false), so the code the jobs run (the tests, the build,
+# the server in the smoke test) cannot pick it up there. Nothing here pushes, the
+# repo is public so the git fetch needs no token, and gh gets its own (GH_TOKEN)
+# in the publish step only.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+# Every job's token may only read, unless the job says otherwise (only "release").
+permissions:
+  contents: read
+
+jobs:
+  test:
+    timeout-minutes: 30
+    # The same OS as the clinic PC: tests and the native SQLite module run for real.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse a tag that is not on main
+        shell: bash
+        run: |
+          git fetch origin main:refs/remotes/origin/main --force
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main. Release with: npm run release -- X.Y.Z"
+            exit 1
+          fi
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          # exactly the clinic's runtime\node.exe (NODE_VER in install/setup/setup.cmd)
+          node-version: '24.24.0'
+
+      - name: Tag must match package.json
+        shell: bash
+        run: |
+          V=$(node -p "require('./package.json').version")
+          if [ "v$V" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME but package.json says $V"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        # --ignore-scripts: better-sqlite3 13 ships its prebuilt binaries in the
+        # package; nothing needs to compile (same as SETUP.md for dev machines).
+        run: npm ci --ignore-scripts
+
+      - name: Test
+        shell: bash
+        run: |
+          if ! npm test; then
+            echo "::warning::npm test failed once - retrying. Check the log above before trusting this release."
+            npm test
+          fi
+
+  release:
+    # Starts only after "test" passed for this same commit, so the checks above
+    # (tag on main, tag = package.json) hold here too.
+    needs: test
+    # The signing secret CHILLA_RELEASE_KEY lives in the GitHub environment
+    # "release", restricted to v* tag pushes. The owner adds a required reviewer
+    # to that environment by hand, so every release needs a human approval.
+    environment: release
+    # The only write in the workflow: gh release create.
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # every tag: the "Latest" rule below compares this tag with the others, and
+          # the smoke test checks a planned key change with the keys of the tag before it
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build and sign
+        shell: bash
+        env:
+          CHILLA_RELEASE_KEY: ${{ secrets.CHILLA_RELEASE_KEY }}
+        run: node scripts/build-bundle.mjs --out dist
+
+      - name: Smoke-test the built bundle
+        # The bundle about to be published, installed and started the way the
+        # clinic does it, in a temp folder (scripts/smoke-bundle.mjs): stageRelease
+        # with the keys the clinic trusts (the committed ones; for a planned key
+        # change, signed with the old key, those of the tag before it), the current
+        # junction, update-cli.js status and boot, then the server in installed
+        # mode until /api/health answers.
+        # A bundle that would not start at the clinic is never published.
+        shell: bash
+        timeout-minutes: 10
+        run: node scripts/smoke-bundle.mjs "dist/chilla-${GITHUB_REF_NAME#v}.tar.gz"
+
+      - name: Publish the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          NOTES=RELEASE_NOTES.md
+          if [ ! -s "$NOTES" ]; then echo "Release $V" > dist/notes.md; NOTES=dist/notes.md; fi
+          # Only the highest vX.Y.Z tag becomes "Latest"; a hotfix to an older
+          # line must not hide newer releases from the clinic.
+          HIGHEST=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ "$HIGHEST" = "$GITHUB_REF_NAME" ]; then LATEST=--latest; else LATEST=--latest=false; fi
+          gh release create "$GITHUB_REF_NAME" "dist/chilla-$V.tar.gz" "dist/chilla-$V.manifest.json" \
+            --title "Chilla $V" --notes-file "$NOTES" --verify-tag "$LATEST"
