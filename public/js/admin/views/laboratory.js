@@ -43,11 +43,17 @@ import { labFlagCell, labPosFor, fmtDMY, labSexRu, labRefText, matchResultsToAna
 import { analyteIndex, resolveAnalyte, resolveAnalyteWhy, nk } from './lab-analyte-index.js?v=labshared1';   // LAB_BLANK_DESIGNED_V1
 import { openLabInbox, inboxCount } from './lab-inbox.js?v=liscompact1';   // LIS_INGEST_V1
 import { openLabDevices } from './lab-devices.js?v=lisv3';   // LIS_DEVICES_V1
+import { LAB_INBOX_ROLES, LAB_DEVICE_ROLES, holdsAnyRole } from '../../shared/lab-access.js';   // LAB_ACCESS_V1
 
 function currentUser() {
     try { return (window.easymed && window.easymed.state && window.easymed.state.user) || {}; }
     catch (e) { return {}; }
 }
+
+// LAB_ACCESS_V1 — кнопки лотка и приборов только тем, кого пустит сервер:
+// «Лаборатория» открыта и медсестре с врачом, а лоток и приборы — нет.
+const canInbox = () => holdsAnyRole(currentUser(), LAB_INBOX_ROLES);
+const canDevices = () => holdsAnyRole(currentUser(), LAB_DEVICE_ROLES);
 
 // LAB_SHEET_HEAD_V1 — формат номера общий для лаборатории, карты и бота.
 const accession = (vs) => labAccession(vs.id);
@@ -178,15 +184,15 @@ function mount() {
                 // не настройка. Со значком, потому что лоток, в который никто
                 // не заглядывает, не лучше его отсутствия — результат лежит
                 // сохранённым и никому не виден.
-                refs.inboxBtn,
+                canInbox() ? refs.inboxBtn : null,
                 // LIS_DEVICES_V1 — «Анализаторы»: на связи ли приборы. Рядом с
                 // лотком, потому что вопросы соседние: «что пришло мимо» и
                 // «приходит ли вообще».
-                h('button', {
+                canDevices() ? h('button', {
                     class: 'btn btn-outline btn-sm', type: 'button',
                     title: 'Какие анализаторы на связи и что они присылают',
                     onclick: () => openLabDevices(),
-                }, Icon('Activity', { size: 13 }), ' Анализаторы'),
+                }, Icon('Activity', { size: 13 }), ' Анализаторы') : null,
                 h('button', { class: 'btn btn-outline btn-sm', type: 'button', onclick: () => fetchAndPaint() },
                     Icon('Refresh', { size: 13 }), ' Обновить'),
             ),
@@ -202,6 +208,7 @@ function mount() {
 // Значок лотка. Тихо: лаборатория должна работать, даже если приём с
 // анализаторов выключен (LIS_ENABLED=0) и RPC отвечает отказом.
 async function refreshInbox() {
+    if (!canInbox()) return;
     const n = await inboxCount();
     if (!refs.inboxCountEl) return;
     refs.inboxCountEl.textContent = n > 99 ? '99+' : String(n);

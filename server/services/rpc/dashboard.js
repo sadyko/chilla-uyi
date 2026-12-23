@@ -1,8 +1,8 @@
 // Dashboard summary RPC — read-only, today's-activity numbers for the admin
 // landing page. No SELECT SUM/aggregate exists over /api/db, so this handler
-// computes everything server-side from raw rows. Any authenticated user may
-// call it (requireAuth is applied by the route; no extra role gate needed —
-// see server/routes/rpc.js).
+// computes everything server-side from raw rows. Access is decided at the RPC
+// entry (REPORT_ACCESS_V1, report-access.js dashboardForUser): the «Дашборд»
+// section or admin, and without «Отчёты» the money fields are left out.
 //
 // DASHBOARD_V2 — аналитика положения клиники за выбранный период
 // (args.period: today | 7d | 30d | month | 90d) против ПРЕДЫДУЩЕГО периода той же

@@ -86,7 +86,9 @@ export const REGISTRY = {
     // PHONE_KEY_V1 — phone_local фильтруется, но НЕ читается и НЕ пишется:
     // это служебный ключ поиска. Браузеру он не нужен в ответе, а право его
     // задать означало бы право увести поиск на чужую карточку.
-    filters: ['id','mrn','phone','phone_local','national_id','full_name','email','gender','date_of_birth','branch_id','primary_doctor_id','payer_id','payer_policy_id','active','created_at','registration_date'],
+    // PATIENT_DUP_NAMES_V1 — first_name/last_name: проверка дублей при регистрации
+    // ищет по началу фамилии и имени. Колонки и так читаются всеми сотрудниками.
+    filters: ['id','mrn','phone','phone_local','national_id','full_name','first_name','last_name','email','gender','date_of_birth','branch_id','primary_doctor_id','payer_id','payer_policy_id','active','created_at','registration_date'],
     embed:   { branches: { table:'branches', fk:'branch_id', columns:['id','name'] },
                payers:   { table:'payers',   fk:'payer_id',  columns:['id','name'] } },
   },

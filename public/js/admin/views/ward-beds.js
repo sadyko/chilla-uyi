@@ -21,7 +21,7 @@ import { searchableSelect } from './searchable-select.js?v=ss2';   // SEARCHABLE
 import { searchTokens, searchOrTerms } from '../patient-search.js?v=ps3';   // PATIENT_SEARCH_ORDER_V1
 import { renderAdmissionHealth } from './admission-health.js?v=ahx3';   // ADMISSION_HEALTH_V1
 import { admissionFormCard } from './admission-forms.js?v=af1';   // ADMISSION_FORMS_V1
-import { babyHourlyCard } from './baby-hourly.js?v=bh1';   // BABY_HOURLY_V1
+import { babyHourlyCard } from './baby-hourly.js?v=bh2';   // BABY_HOURLY_V1
 import { bookingModal, bookingsTab, bookingLine, isDue } from './bed-bookings.js?v=bb1';   // BED_BOOKING_V1
 import { nextBookingForBed } from '../../shared/bed-bookings.js';   // BED_BOOKING_V1
 import { todayYmd } from '../../shared/admission-forms.js';   // BED_BOOKING_V1
@@ -913,8 +913,11 @@ function bedDetailModal(bed, ward, adm, root) {
     const p = adm.patients || {};
     const me = () => (window.easymed && window.easymed.state && window.easymed.state.user) || {};
 
-    const rightEl = h('div', { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '14px' } });
-    const leftEl = h('div', { style: { flex: '0 0 340px', display: 'flex', flexDirection: 'column', gap: '14px' } });
+    // TABLET_FIT_V1 — раскладка колонок в CSS (.bed-detail__*, admin-views.css):
+    // на узком экране они встают друг под другом. Здесь жёсткие 340px не
+    // отменить, и на телефоне правая колонка сжималась до нуля.
+    const rightEl = h('div', { class: 'bed-detail__right' });
+    const leftEl = h('div', { class: 'bed-detail__left' });
     const healthEl = h('div');   // ADMISSION_HEALTH_V1
     // BABY_VITALS_V1 — место для листа наблюдения ребёнка: наверху карточки,
     // над услугами и товарами. Заполняет его блок здоровья; у взрослого оно
@@ -1637,7 +1640,7 @@ function bedDetailModal(bed, ward, adm, root) {
     }
 
     // ---------------- shell ----------------
-    overlay.appendChild(h('div', { class: 'modal-card', style: { width: 'calc(100vw - 48px)', height: 'calc(100vh - 48px)', maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 48px)', display: 'flex', flexDirection: 'column' } },
+    overlay.appendChild(h('div', { class: 'modal-card bed-detail' },
         h('header', { class: 'modal-head' },
             h('div', null,
                 h('h2', { style: { margin: 0 } }, 'Bed ' + (bed.code || bed.id)),
@@ -1645,7 +1648,7 @@ function bedDetailModal(bed, ward, adm, root) {
             h('div', { class: 'row', style: { gap: '10px' } },
                 Tag('ЗАНЯТО', { kind: 'ok', dot: true }),
                 h('button', { class: 'modal-close', onclick: close }, '×'))),
-        h('div', { class: 'modal-body', style: { flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', gap: '16px', alignItems: 'flex-start' } },
+        h('div', { class: 'modal-body bed-detail__body' },
             leftEl, rightEl),
     ));
     document.body.appendChild(overlay);

@@ -118,3 +118,10 @@ test('врачу «Анализаторы» не открываются', () => 
   assert.throws(() => labDeviceMapSave(db, { device_code: 'A', analyte_code: 'B' }, { id: 9, role: 'doctor' }), /Доступ/);
   db.close();
 });
+
+// LAB_ACCESS_V1 — «Анализаторы»: дополнительная роль «Лаборатория» считается.
+test('приборы открыты сотруднику с дополнительной ролью лаборатории', () => {
+  const db = openDb(':memory:'); migrate(db);
+  assert.throws(() => labDevicesList(db, {}, { id: 7, role: 'nurse' }), /Доступ/);
+  assert.ok(labDevicesList(db, {}, { id: 7, role: 'nurse', extra_roles: ['lab'] }));
+});

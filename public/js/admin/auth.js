@@ -130,6 +130,9 @@ export function actorFromUser(u) {
         is_super_admin: isSuperAdmin,
         is_admin:       isAdmin,
         is_doctor:      isDoctor,
+        // LAB_ACCESS_V1 — дополнительные роли (Сотрудники → «Дополнительные
+        // роли»): экраны, что прячут кнопки по роли, считают их, как и сервер.
+        extra_roles:    Array.isArray(u.extra_roles) ? u.extra_roles.filter((r) => typeof r === 'string' && r) : [],
     };
 }
 

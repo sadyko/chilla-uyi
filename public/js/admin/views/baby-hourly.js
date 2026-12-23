@@ -83,6 +83,23 @@ function valsOf(data) {
  * @param admissionId  admissions.id
  * @param opts         { now } — часы (подменяются в тестах)
  */
+// TABLET_FIT_V1 — лист шире экрана планшета (24 часа): после отрисовки
+// прокручиваем его к отмеченному часу (data-focus), чтобы сестра видела свою
+// запись. Раньше после записи в 18:00 на экране оставались часы 8–12. Колонка
+// подписей «Время» закреплена (position: sticky) и при прокрутке остаётся.
+function scrollToFocusHour(root) {
+    if (typeof requestAnimationFrame !== 'function') return;   // тесты под Node
+    requestAnimationFrame(() => {
+        const wrap = root.querySelector && root.querySelector('.ahx__sheet-wrap');
+        const cell = wrap && wrap.querySelector('th[data-focus]');
+        const label = wrap && wrap.querySelector('.ahx__sheet-k');
+        if (!wrap || !cell) return;
+        const labelW = label ? label.offsetWidth : 0;
+        const target = cell.offsetLeft - labelW - (wrap.clientWidth - labelW - cell.offsetWidth) / 2;
+        wrap.scrollLeft = Math.max(0, target);
+    });
+}
+
 export function babyHourlyCard(admissionId, opts = {}) {
     const now = opts.now || (() => new Date());
     const el = h('div');
@@ -233,7 +250,8 @@ export function babyHourlyCard(admissionId, opts = {}) {
         });
 
         return h('div', { class: 'ahx__form' },
-            h('div', { class: 'ahx__form-grid', style: { gridTemplateColumns: 'repeat(6, minmax(0, 1fr))' } },
+            // TABLET_FIT_V1 — колонки по ширине (admin-views.css): на планшете поля переносятся.
+            h('div', { class: 'ahx__form-grid ahx__form-grid--hourly' },
                 fld('Дата', dateInp), fld('Час', hourSel), ...numberFields),
             marks,
             h('div', { class: 'row', style: { gap: '8px', justifyContent: 'flex-end' } },
@@ -256,6 +274,9 @@ export function babyHourlyCard(admissionId, opts = {}) {
         const isNow = (s) => s.obs_date === cur.obs_date && s.hour === cur.hour;
         const isOpen = (s) => !!st.form && st.form.obs_date === s.obs_date && st.form.hour === s.hour;
         const cellTitle = (c) => [c.recorded_by_name, fmtDateTime(c.recorded_at)].filter(Boolean).join(' · ');
+        // TABLET_FIT_V1 — час, который должен быть виден без пролистывания: открытая
+        // запись, иначе текущий час, иначе последняя запись этих суток.
+        const focus = slots.find(isOpen) || slots.find(isNow) || [...slots].reverse().find((s) => cellOf(s)) || null;
 
         // -- шапка: сутки листа, печать, запись --
         const dayInp = h('input', { type: 'date', class: 'ahx__inp', min: firstDay(), max: lastDay(), dataset: { field: 'sheet_day' },
@@ -287,7 +308,7 @@ export function babyHourlyCard(admissionId, opts = {}) {
                 h('th', { class: 'ahx__sheet-k', rowspan: '2', style: { width: '172px' } }, 'Время'),
                 h('th', { class: 'ahx__sheet-d', colspan: String(firstDayHours), dataset: { day } }, formatYmd(day)),
                 h('th', { class: 'ahx__sheet-d', colspan: String(24 - firstDayHours), dataset: { day: addDays(day, 1) } }, formatYmd(addDays(day, 1)))),
-            h('tr', null, ...slots.map((s) => h('th', { class: 'ahx__sheet-s', dataset: { hour: String(s.hour) },
+            h('tr', null, ...slots.map((s) => h('th', { class: 'ahx__sheet-s', dataset: { hour: String(s.hour), ...(s === focus ? { focus: '1' } : {}) },
                 style: isNow(s) ? { background: 'var(--primary-50)', color: 'var(--primary-700)' } : null }, hourLabel(s.hour)))));
 
         const valueCell = (row, s) => {
@@ -352,6 +373,7 @@ export function babyHourlyCard(admissionId, opts = {}) {
         if (!st.cells.length && !st.open) { el.appendChild(foldedCard()); return; }
         st.day = clampDay(st.day || lastDay());
         el.appendChild(sheetCard());
+        scrollToFocusHour(el);
     }
 
     load();

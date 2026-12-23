@@ -4862,7 +4862,10 @@ textarea.ahx__inp { resize: vertical; }
 .ahx__sheet-c.is-open { box-shadow: 0 0 0 2px var(--primary-500) inset; }
 .ahx__sheet-c.is-future, .ahx__sheet-c.is-future:hover { cursor: default; background: var(--ink-25); }
 .ahx__sheet-n, .ahx__sheet-n:hover { cursor: default; background: transparent; font-size: 11px; font-weight: 500; color: var(--ink-500); }
-.ahx__form-grid--sheet { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* TABLET_FIT_V1 — поля переносятся на новую строку, а не сжимаются до 20–50px
+   в узкой колонке окна койки (было: ровно 5 колонок при любой ширине). */
+.ahx__form-grid--sheet { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
+.ahx__form-grid--hourly { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
 
 /* PATIENT_CARD_BORDER_V1 — карточка пациента в окне койки (ward-beds.js, paintLeft)
    белая, с жёлтой рамкой. Была залита жёлтым (PATIENT_CARD_YELLOW_V1), клиника
@@ -4968,3 +4971,44 @@ textarea.ahx__inp { resize: vertical; }
 .ahx__chart-lbl.is-second { fill: var(--ink-500); }
 .ahx__chart-lbl.is-bad { fill: var(--warn-700); }
 .ahx__chart--big .ahx__chart-empty { font-size: 13px; }
+
+/* TABLET_FIT_V1 — окно койки (ward-beds.js bedDetailModal) на планшете и телефоне.
+   Две колонки: слева карточка пациента, справа листы ребёнка, услуги, товары и
+   «Выписать». Раньше раскладка была в инлайн-стилях: левая колонка держала 340px
+   при любой ширине, и на телефоне правая сжималась до нуля. На узком экране
+   колонки встают друг под другом: сначала карточка пациента — сестра видит, кому
+   пишет, — потом листы. Размер самого окна задаёт общее правило всех диалогов
+   (MODAL_FULLSCREEN_V1 в admin.css: экран минус 12px с каждой стороны, dvh). */
+.modal-body.bed-detail__body {
+    flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    display: flex; gap: 16px; align-items: flex-start;
+}
+.bed-detail__left { flex: 0 0 340px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.bed-detail__right { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+
+@media (max-width: 960px) {
+    .modal-body.bed-detail__body { flex-direction: column; align-items: stretch; }
+    .bed-detail__left { flex: none; }
+    .bed-detail__right { flex: none; width: 100%; }
+}
+
+@media (max-width: 600px) {
+    .modal-body.bed-detail__body { padding: 12px; gap: 12px; }
+    .bed-detail .modal-head { padding: 12px 14px; }
+    /* Заголовок листа и его кнопки (сутки, «Печать», «Записать за час») не
+       помещаются в одну строку — кнопки уходят строкой ниже, а не за край. */
+    .bed-detail .ahx__head { flex-wrap: wrap; }
+    .bed-detail .ahx__sheet-tools { justify-content: flex-start; }
+    /* Колонка подписей листа уже: иначе на телефоне видно два часа. Ширина
+       задана в разметке (baby-hourly.js, 172px), отсюда её меняет только !important. */
+    .bed-detail .ahx__sheet-k { width: 112px !important; }
+}
+
+/* Сенсорный экран (планшет сестры): кнопки и клетки листа под палец, поля 16px —
+   при меньшем шрифте iPhone/iPad приближает страницу на касании поля и не
+   отдаляет обратно. Мышь (pointer: fine) не задета. */
+@media (pointer: coarse) {
+    .bed-detail .btn, .bed-detail .modal-close { min-height: 40px; touch-action: manipulation; }
+    .bed-detail input, .bed-detail select, .bed-detail textarea { font-size: 16px; }
+    .bed-detail .ahx__sheet-c { height: 40px; }
+}

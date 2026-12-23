@@ -25,6 +25,7 @@ function freshDb() {
 const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15';
 const DOCTOR = { id: 2, role: 'doctor', extra_roles: [] };
+const ADMIN = { id: 1, role: 'admin', extra_roles: [] };   // REPORT_ACCESS_V1 — у врача по умолчанию нет «Веб-сайта»
 
 // Переносит РОВНО указанное количество (amount) единиц рollup-метрики
 // (day, metric, key) из одного дня в другой. Используется вместо тупого
@@ -127,7 +128,7 @@ test('website_report: полный сценарий — каждый блок п
   const websiteReport = getRpc('website_report');
   assert.ok(websiteReport, 'RPC зарегистрирован');
 
-  const r = websiteReport(db, { from: day0, to: dayT }, DOCTOR);
+  const r = websiteReport(db, { from: day0, to: dayT }, ADMIN);
 
   // --- kpis ---
   assert.equal(r.kpis.sessions, 3);
@@ -193,10 +194,15 @@ test('website_report: полный сценарий — каждый блок п
   assert.equal([...weekdays.values()].reduce((a, b) => a + b, 0), 3);
 });
 
-test('website_report: доступ есть у ЛЮБОГО авторизованного пользователя (без гейта по роли)', () => {
+// REPORT_ACCESS_V1 — правило W3-R5 («любой вошедший, без гейта по роли») отменено
+// владельцем: отчёты и аналитика открываются только тем, кому выдан раздел.
+test('website_report: только с разделом «Веб-сайт» или админу', () => {
   const db = freshDb();
   const websiteReport = getRpc('website_report');
-  assert.doesNotThrow(() => websiteReport(db, {}, DOCTOR), 'W3-R5: обычная роль не должна получать 403/ошибку доступа');
+  assert.throws(() => websiteReport(db, {}, DOCTOR), (e) => e.status === 403, 'роль без «Веб-сайта» получает 403');
+  db.prepare(`INSERT INTO role_permissions (role, permissions) VALUES ('doctor', ?)
+              ON CONFLICT(role) DO UPDATE SET permissions = excluded.permissions`)
+    .run(JSON.stringify({ sections: ['website'], levels: { website: 'viewer' } }));
   const r = websiteReport(db, {}, DOCTOR);
   assert.ok(r.kpis && r.by_day && r.peak_hours, 'форма ответа на месте даже без данных');
 });
@@ -237,7 +243,7 @@ test('website_report: top_doctors — языки складываются, сп�
   recordBeacon(db, { path: '/uz/', page_type: 'home', ref: '', lang: 'uz' }, { ua: DESKTOP_UA, wsid: a.wsid, wvid: a.wvid });
   recordBeacon(db, { path: '/uz/services/ekg', page_type: 'service', ref: '', lang: 'uz' }, { ua: DESKTOP_UA, wsid: a.wsid, wvid: a.wvid });
 
-  const r = getRpc('website_report')(db, {}, DOCTOR);
+  const r = getRpc('website_report')(db, {}, ADMIN);
 
   assert.equal(r.top_doctors.length, 3, 'ровно три врача; списки и прочие страницы не в счёт');
   assert.deepEqual(r.top_doctors[0], { slug: 'aliev-sherzod', name: 'Алиев Шерзод', views: 3 },
@@ -255,21 +261,21 @@ test('website_report: top_doctors — врач, снятый с сайта, вс
   // просмотров. Строка отчёта обязана остаться — просмотры-то были.
   recordBeacon(db, { path: '/uz/doctors/byvshiy-vrach', page_type: 'doctor', ref: '', lang: 'uz' }, { ua: DESKTOP_UA });
 
-  const r = getRpc('website_report')(db, {}, DOCTOR);
+  const r = getRpc('website_report')(db, {}, ADMIN);
   assert.deepEqual(r.top_doctors, [{ slug: 'byvshiy-vrach', name: 'byvshiy-vrach', views: 1 }]);
 });
 
 test('website_report: top_doctors — пустой блок, когда карточек не открывали', () => {
   const db = freshDb();
   recordBeacon(db, { path: '/uz/', page_type: 'home', ref: '', lang: 'uz' }, { ua: DESKTOP_UA });
-  const r = getRpc('website_report')(db, {}, DOCTOR);
+  const r = getRpc('website_report')(db, {}, ADMIN);
   assert.deepEqual(r.top_doctors, []);
 });
 
 test('website_report: валидация диапазона — мусорные даты и from > to бросают ошибку', () => {
   const db = freshDb();
   const websiteReport = getRpc('website_report');
-  assert.throws(() => websiteReport(db, { from: 'not-a-date', to: '2026-01-01' }, DOCTOR));
-  assert.throws(() => websiteReport(db, { from: '2026-01-01', to: 'garbage' }, DOCTOR));
-  assert.throws(() => websiteReport(db, { from: '2026-02-01', to: '2026-01-01' }, DOCTOR), /from/);
+  assert.throws(() => websiteReport(db, { from: 'not-a-date', to: '2026-01-01' }, ADMIN));
+  assert.throws(() => websiteReport(db, { from: '2026-01-01', to: 'garbage' }, ADMIN));
+  assert.throws(() => websiteReport(db, { from: '2026-02-01', to: '2026-01-01' }, ADMIN), /from/);
 });

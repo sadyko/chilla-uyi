@@ -140,3 +140,11 @@ test('нераспознанные коды анализов тоже попад
   assert.equal(out.rows[0].patient, 'Иванов И.', 'видно, чей это заказ');
   db.close();
 });
+
+// LAB_ACCESS_V1 — дополнительная роль «Лаборатория» открывает лоток, как и основная.
+test('лоток открыт сотруднику с дополнительной ролью лаборатории', () => {
+  const { db } = seed();
+  const nurse = { id: 7, role: 'nurse' };
+  assert.throws(() => labInboxCount(db, {}, nurse), /Доступ/);
+  assert.equal(labInboxCount(db, {}, { ...nurse, extra_roles: ['lab'] }).open, 0);
+});

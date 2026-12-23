@@ -1,8 +1,9 @@
 // Reporting RPCs — read-only. /api/db can't do SUM/GROUP BY/date-range
 // filters on most tables, so both the period-overview KPIs and the tabular
-// date-range reports are computed here from raw rows. Any authenticated
-// user may call these (requireAuth is applied by the route; no extra role
-// gate needed — see server/routes/rpc.js).
+// date-range reports are computed here from raw rows. Who may call them is
+// decided at the RPC entry (REPORT_ACCESS_V1, report-access.js reportGuard):
+// the «Отчёты» section or admin. These functions do not check it themselves,
+// so the daily Telegram summary and the tests can call them directly.
 
 import { today, localDate, localMonth, inLocalRange } from '../domain/day.js';
 import { outstandingWhere } from '../domain/money.js';

@@ -11,6 +11,7 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Spark } from '../ui.js';
+import { isRouteAllowed } from '../permissions.js';   // REPORT_ACCESS_V1
 
 const PERIODS = [
     ['today', 'Сегодня'], ['7d', '7 дней'], ['30d', '30 дней'], ['month', 'Этот месяц'], ['90d', '90 дней'],
@@ -25,7 +26,10 @@ export async function renderDashboard(container, { onNavigate } = {}) {
     await fetchAndPaint();
 }
 
-const go = (route) => () => refs.onNavigate && refs.onNavigate(route);
+// REPORT_ACCESS_V1 — плитка ведёт в раздел, только если роль может его открыть.
+// Без права ссылки нет вовсе: kpi()/card() тогда не рисуют «Открыть →», а пункт
+// «Операционного состояния» становится просто надписью. Раньше клик вёл в отказ.
+const go = (route) => (isRouteAllowed(route) ? () => refs.onNavigate && refs.onNavigate(route) : null);
 
 // -----------------------------------------------------------------------------
 // MOUNT
@@ -133,6 +137,8 @@ function paint(d) {
     const p = d.previous || {};
     const r = d.range || {};
     refs.sub.textContent = `${todaySubtitle()} · период ${ddmmyy(r.from)} – ${ddmmyy(r.to)} · сравнение с ${ddmmyy(r.prev_from)} – ${ddmmyy(r.prev_to)}`;
+    // REPORT_ACCESS_V1 — роль без «Отчётов»: сервер прислал сводку без денег.
+    if (d.finance === false) return paintWithoutMoney(d);
 
     const spark = (key) => (d.series || []).map((x) => x[key]);
     const returningShare = c.patients ? (c.returning_patients / c.patients) * 100 : 0;
@@ -176,6 +182,32 @@ function paint(d) {
 
     // 5 — операционное состояние сейчас
     refs.body.appendChild(card('Операционное состояние — сейчас', opsBlock(d.operations || {})));
+}
+
+// REPORT_ACCESS_V1 — дашборд роли без раздела «Отчёты». Сервер не прислал ни
+// выручки, ни долгов, ни вклада врачей (report-access.js): здесь только то, что
+// пришло, — пациенты, визиты, заявки и «Операционное состояние — сейчас».
+function paintWithoutMoney(d) {
+    const c = d.current || {};
+    const p = d.previous || {};
+    const spark = (key) => (d.series || []).map((x) => x[key]);
+    const returningShare = c.patients ? (c.returning_patients / c.patients) * 100 : 0;
+    const returningPrev = p.patients ? (p.returning_patients / p.patients) * 100 : 0;
+
+    refs.body.appendChild(h('div', { class: 'dsh-kpis' },
+        kpi('Пациентов обслужено', fmtNum(c.patients), '', delta(c.patients, p.patients),
+            `визитов: ${fmtNum(c.visits)}`, spark('visits'), go('patients')),
+        kpi('Новые пациенты', fmtNum(c.new_patients), '', delta(c.new_patients, p.new_patients),
+            `повторные: ${pct1(returningShare)} (${delta(returningShare, returningPrev, { pp: true }).textContent})`),
+        kpi('Конверсия CRM', pct1(c.crm_conversion || 0), '', delta(c.crm_conversion || 0, p.crm_conversion || 0, { pp: true }),
+            `пришли ${fmtNum(c.crm_came)} из ${fmtNum(c.crm_total)} заявок`, null, go('crm'))));
+
+    refs.body.appendChild(h('div', { class: 'dsh-row dsh-row--wide' },
+        card('Операционное состояние — сейчас', opsBlock(d.operations || {})),
+        card('Пациенты', patientsBlock(c, p, d))));
+
+    refs.body.appendChild(h('p', { class: 'dsh-muted', style: { fontSize: '12.5px', margin: '4px 2px' } },
+        'Денежные показатели — поступления, долги, вклад врачей — видны тем, кому выдан раздел «Отчёты».'));
 }
 
 function card(title, body, aside, onClick) {
@@ -335,10 +367,15 @@ function servicesTable(rows) {
 
 function opsBlock(o) {
     const occ = o.beds_total ? Math.round(o.beds_occupied / o.beds_total * 100) : 0;
-    const item = (icon, label, value, sub, route, tone) => h('button', {
-        type: 'button', class: 'dsh-op' + (tone ? ' is-' + tone : ''), onclick: go(route) },
+    // REPORT_ACCESS_V1 — раздел роли не выдан: пункт остаётся надписью, не кнопкой.
+    const item = (icon, label, value, sub, route, tone) => {
+        const open = go(route);
+        return h(open ? 'button' : 'div', {
+        ...(open ? { type: 'button', onclick: open } : {}),
+        class: 'dsh-op' + (tone ? ' is-' + tone : '') },
         h('span', { class: 'dsh-op__ico' }, Icon(icon, { size: 16 })),
         h('span', { class: 'dsh-op__txt' }, h('span', null, label), h('b', { class: 'num' }, value), sub ? h('small', null, sub) : null));
+    };
     return h('div', { class: 'dsh-ops' },
         item('Bed', 'Загрузка стационара', occ + '%', `${o.beds_occupied} из ${o.beds_total} коек · на лечении ${o.admissions_active}`, 'beds'),
         item('Flask', 'Анализы в работе', fmtNum(o.lab_pending), 'ждут результата', 'labs', o.lab_pending ? 'info' : null),

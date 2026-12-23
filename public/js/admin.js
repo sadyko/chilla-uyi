@@ -32,7 +32,7 @@ import { initBranchContext, onBranchChange } from './admin/branch-context.js?v=b
 import { renderBranchPicker } from './admin/branch-picker.js';
 import { loadDocBrandingAsync } from './admin/views/doc-settings.js?v=sep04cut';   // DOC_SETTINGS_UNIFY_V1
 
-import { renderDashboard }    from './admin/views/dashboard.js?v=dash3';
+import { renderDashboard }    from './admin/views/dashboard.js?v=dash4';
 import { renderPublicSite }   from './admin/views/public-site.js?v=pub6';   // PUBLIC_SITE_V1
 import { renderPatients }     from './admin/views/patients.js?v=tabletnav1';
 import { renderVisits }       from './admin/views/visits.js?v=tabletnav1';   // VISITS_V1 — money-free scheduling
@@ -41,12 +41,12 @@ import { renderRegistration } from './admin/views/registration.js?v=sep04c';
 import { renderRoomCalendar } from './admin/views/room-calendar.js?v=aug17e';   // RESCAL_WIRE_V1 — «Календарь записи» (legacy Scheduling retired)
 import { renderConsultation }     from './admin/views/consultation.js?v=cov1';
 import { renderServiceWorkspace } from './admin/views/service-workspace.js?v=aug17e';
-import { renderPatientCard }  from './admin/views/patient-card.js?v=invstatus1';   // PATIENT_CARD_DESIGN_V2 + SVC_ROW_ACTIONS_V1 (?v must match service-workspace.js)
+import { renderPatientCard }  from './admin/views/patient-card.js?v=depacc1';   // PATIENT_CARD_DESIGN_V2 + SVC_ROW_ACTIONS_V1 (?v must match service-workspace.js)
 import { renderPlaceholder }  from './admin/views/placeholder.js';
 import { renderSectionCrud }  from './admin/views/section-crud.js?v=crudphone1';
 import { renderCashier, renderCashierHead } from './admin/views/cashier-desk.js?v=svcrm2';   // CASHIER_DESIGN_V2 + CASHIER_ROW_FIT_V1 — patient cell width, RU status, compact date
 import { renderReport }       from './admin/views/report.js';
-import { renderLaboratory }   from './admin/views/laboratory.js?v=lisv3';   // LAB_GROUP_V1 — patient-grouped queue + combined worksheet
+import { renderLaboratory }   from './admin/views/laboratory.js?v=labacc1';   // LAB_GROUP_V1 — patient-grouped queue + combined worksheet
 import { renderProcedures }   from './admin/views/procedures.js?v=unassigned1';
 import { renderQueue }       from './admin/views/queue.js?v=q6';   // QUEUE_BOARD_V1
 import { renderFunds }        from './admin/views/funds.js?v=fundscroll1';   // FUND_CASES_V1
@@ -55,7 +55,7 @@ import { renderCrm }          from './admin/views/crm.js?v=crmwide1';   // CRM_V
 import { renderDocsArchive }  from './admin/views/docs-archive.js?v=q3one';   // CLINICAL_DOCS_ARCHIVE_V1 — restored after concurrent clobber
 import { renderReports }      from './admin/views/reports.js?v=invstatus1';
 import { renderReportsHub }   from './admin/views/reports-hub.js?v=coverage1';   // REPORTS_HUB_RU_V1 — «Отчёты» card grid + full-screen report builder
-import { renderWardBeds }     from './admin/views/ward-beds.js?v=ahx4';   // INPATIENT_LOCAL_V1 — fresh local ward/bed board (legacy beds.js was cloud-coupled)
+import { renderWardBeds }     from './admin/views/ward-beds.js?v=ahx5';   // INPATIENT_LOCAL_V1 — fresh local ward/bed board (legacy beds.js was cloud-coupled)
 import { renderDoctorRoom }   from './admin/views/doctor-room.js?v=docroom1';   // DOCTOR_ROOM_V1 — Кабинет врача (consultation queue)
 import { renderEmployees }    from './admin/views/employees.js?v=docroom1';   // EMPLOYEE_EDITOR_V3 — per-service rate tables; v11 = RATE_LOAD_V2 (fixed rate survives reopen)
 import { renderMarketing }    from './admin/views/marketing.js?v=btnright1';

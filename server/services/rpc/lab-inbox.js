@@ -9,15 +9,16 @@
 
 import { ingestMessage } from '../../lis/ingest.js';
 import { orderIdFrom } from '../../../public/js/shared/lab-sample-id.js';
+import { LAB_INBOX_ROLES, holdsAnyRole } from '../../../public/js/shared/lab-access.js';   // LAB_ACCESS_V1
 
 class RpcError extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
 }
 
-// Лоток ведёт лаборатория; администратор видит всё по умолчанию.
-const LAB_ROLES = ['admin', 'lab', 'registrar'];
+// Лоток ведёт лаборатория; администратор видит всё по умолчанию. Список ролей
+// общий с экраном и считает дополнительные роли (LAB_ACCESS_V1).
 function requireLab(user) {
-  if (!user || !LAB_ROLES.includes(user.role)) throw new RpcError('Доступ только лаборатории.', 403);
+  if (!holdsAnyRole(user, LAB_INBOX_ROLES)) throw new RpcError('Доступ только лаборатории.', 403);
 }
 
 // Открытые сообщения: всё, что ещё не разобрано человеком. 'applied'

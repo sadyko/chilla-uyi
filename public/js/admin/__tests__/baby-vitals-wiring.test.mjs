@@ -61,6 +61,7 @@ test('обычной карточки показателей в блоке бо�
 test('метки версий обновлены', () => {
   assert.match(beds, /'\.\/admission-health\.js\?v=ahx3'/);
   assert.match(admin, /'\.\/admin\/views\/ward-beds\.js\?v=ahx\d+'/);
-  assert.match(html, /css\/admin-views\.css\?v=ahx2"/);
+  assert.match(html, /css\/admin-views\.css\?v=ahx\d+"/);
+  assert.doesNotMatch(html, /css\/admin-views\.css\?v=ahx1"/);
   for (const src of [beds, admin]) assert.doesNotMatch(src, /\?v=ahx[12]'/);
 });

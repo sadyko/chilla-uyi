@@ -8,13 +8,15 @@
 // Поэтому главное здесь не список, а ТИШИНА: сколько прошло с последнего
 // сообщения и чем кончались последние. Список приборов — следствие.
 
+import { LAB_DEVICE_ROLES, holdsAnyRole } from '../../../public/js/shared/lab-access.js';   // LAB_ACCESS_V1
+
 class RpcError extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
 }
 
-const ROLES = ['admin', 'lab'];
+// LAB_ACCESS_V1 — список ролей общий с экраном, дополнительные роли считаются.
 function requireLab(user) {
-  if (!user || !ROLES.includes(user.role)) throw new RpcError('Доступ только лаборатории.', 403);
+  if (!holdsAnyRole(user, LAB_DEVICE_ROLES)) throw new RpcError('Доступ только лаборатории.', 403);
 }
 
 // Порог тишины. Прибор молчит ночью и в выходные — это норма, поэтому не

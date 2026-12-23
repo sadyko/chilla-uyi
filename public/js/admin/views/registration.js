@@ -844,7 +844,10 @@ export function openDuplicatePatientDialog(err, { onOpenExisting, onForceCreate 
             h('h2', null, Icon('Warning', { size: 16 }), ' Возможный дубликат пациента'),
             h('button', { class: 'modal-close', onclick: close }, '×'),
         ),
-        h('div', { class: 'modal-body' },
+        // PATIENT_DUP_NAMES_V1 — окно почти во весь экран (MODAL_FULLSCREEN_V1), а
+        // .modal-body — grid: без alignContent строки делят высоту, и подсказка в
+        // две строки становилась пустым жёлтым прямоугольником на полэкрана.
+        h('div', { class: 'modal-body', style: { alignContent: 'start' } },
             h('div', {
                 style: {
                     padding: '11px 14px', border: '1px solid #f0d29b',

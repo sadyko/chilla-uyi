@@ -3,7 +3,7 @@
 // slices (dispensing, discounts, queue numbers, …).
 import { createInvoiceForVisit, recordPayment, recordPaymentSplit, markInvoiceDebt, changeUnpaidService, removeUnpaidService, refundPayment, createInvoiceForAdmission, removeAdmissionLineFromInvoice } from './billing.js';
 import { receiveStock, dispenseItem, voidDispense, dispenseAdmissionItem, voidDispensedAdmissionItem } from './inventory.js';
-import { dashboardSummary } from './dashboard.js';
+import { dashboardForUser, reportGuard, websiteGuard } from './report-access.js';   // REPORT_ACCESS_V1 — сводка и отчёты по праву «Отчёты»
 import { receiveStockLines, adjustStock, receivePurchaseOrder, approveRequisitionAndIssue, postStockCount, issueStockLines, importProductsExcel } from './procurement.js';
 import { doctorSalaryDetail, reportsOverview, runReport, ownerReport } from './reports.js';
 import { telegramDeeplinksList, telegramDeeplinkSave, telegramDeeplinkDelete } from './telegram-deeplinks.js';
@@ -44,7 +44,7 @@ import { partnerBotGet, partnerBotSave, partnerBotTest, partnerBotLinkRevoke } f
 
 export const RPC = {
   get_clinic_by_slug:       (db, args, user) => getClinicBySlug(db, args, user),
-  callcenter_report:        (db, args, user) => callcenterReport(db, args, user),
+  callcenter_report:        reportGuard(callcenterReport),   // REPORT_ACCESS_V1
   // ACCOMMODATION_AS_SERVICE_V1 — проживание становится услугой по кнопке
   bill_accommodation:       (db, args, user) => billAccommodation(db, args, user),
   unbill_accommodation:     (db, args, user) => unbillAccommodation(db, args, user),
@@ -59,7 +59,7 @@ export const RPC = {
   receive_stock:            (db, args, user) => receiveStock(db, args, user),
   dispense_item:            (db, args, user) => dispenseItem(db, args, user),
   void_dispense:            (db, args, user) => voidDispense(db, args, user),
-  dashboard_summary:        (db, args, user) => dashboardSummary(db, args, user),
+  dashboard_summary:        (db, args, user) => dashboardForUser(db, args, user),   // REPORT_ACCESS_V1 — без «Отчётов» без денег
   receive_stock_lines:      (db, args, user) => receiveStockLines(db, args, user),
   adjust_stock:             (db, args, user) => adjustStock(db, args, user),
   receive_purchase_order:        (db, args, user) => receivePurchaseOrder(db, args, user),          // PROC_P2 — book a delivery against a PO
@@ -67,9 +67,9 @@ export const RPC = {
   post_stock_count:              (db, args, user) => postStockCount(db, args, user),                // PROC_P2 — reconcile a physical count
   issue_stock_lines:             (db, args, user) => issueStockLines(db, args, user),               // PROCUREMENT_REDESIGN_V1 — Выдача со склада
   import_products_excel:         (db, args, user) => importProductsExcel(db, args, user),           // PROCUREMENT_REDESIGN_V1 — Импорт из Excel
-  reports_overview:         (db, args, user) => reportsOverview(db, args, user),
-  run_report:               (db, args, user) => runReport(db, args, user),
-  owner_report:             (db, args, user) => ownerReport(db, args, user),   // REPORTS_HUB_RU_V1 — «Отчёт владельца» charts
+  reports_overview:         reportGuard(reportsOverview),   // REPORT_ACCESS_V1
+  run_report:               reportGuard(runReport),         // REPORT_ACCESS_V1
+  owner_report:             reportGuard(ownerReport),   // REPORTS_HUB_RU_V1 — «Отчёт владельца» charts
   open_cash_shift:          (db, args, user) => openCashShift(db, args, user),
   close_cash_shift:         (db, args, user) => closeCashShift(db, args, user),
   cash_shift_summary:       (db, args, user) => cashShiftSummary(db, args, user),
@@ -200,7 +200,7 @@ export const RPC = {
 
   // CASHIER_REPORT_V1 — «Отчёт кассира»: приход, расход и итог за ПЕРИОД
   // (в отличие от X-отчёта смены, который смотрит на одну смену).
-  cashier_report:                 (db, args, user) => cashierReport(db, args, user),
+  cashier_report:                 reportGuard(cashierReport),   // REPORT_ACCESS_V1
 
   // TELEGRAM_BOT_V1 — раздел «Telegram-бот» в настройках: токен, режимы
   // выдачи, проверка связи. Только admin; сам токен наружу не отдаётся.
@@ -253,7 +253,7 @@ export const RPC = {
   telegram_chat_messages:         (db, args, user) => telegramChatMessages(db, args, user),
   telegram_chat_unread:           (db, args, user) => telegramChatUnread(db, args, user),
   telegram_chat_link:       (db, args, user) => telegramChatLink(db, args, user),   // TELEGRAM_ORPHAN_CHAT_V1
-  doctor_salary_detail:     (db, args, user) => doctorSalaryDetail(db, args, user),   // DOCTOR_SALARY_DETAIL_V1
+  doctor_salary_detail:     reportGuard(doctorSalaryDetail),   // DOCTOR_SALARY_DETAIL_V1
   telegram_chat_send:             (db, args, user) => telegramChatSend(db, args, user),
   telegram_chat_send_file:        (db, args, user) => telegramChatSendFile(db, args, user),   // TELEGRAM_CHAT_FILE_V1
   // TELEGRAM_CHAT_FOLDERS_V1 — папки чатов («Долги», «VIP»). Общие для клиники:
@@ -284,7 +284,7 @@ export const RPC = {
   website_content_reorder:        (db, args, user) => websiteContentReorder(db, args, user),
   // WEBSITE_ADMIN_V1 (задача W3-3) — «Аналитика сайта»: KPI/график/разрезы за
   // период. Доступ любому авторизованному (правило W3-R5, см. website-report.js).
-  website_report:                 (db, args, user) => websiteReport(db, args, user),
+  website_report:                 websiteGuard(websiteReport),   // REPORT_ACCESS_V1 — по разделу «Веб-сайт»
   // SALES_KPI_V1 — «Отчёты → KPI менеджеров продаж»: деньги, реально
   // полученные кассой за период, приписанные тому, кто завёл пациента.
   sales_kpi_report:               (db, args, user) => salesKpiReport(db, args, user),

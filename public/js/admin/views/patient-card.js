@@ -425,6 +425,7 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         // им можно платить) и заведённые, но кассой ещё не принятые — не деньги.
         loadDepositBalance();
         const depWallet = Math.max(0, Math.round(Number((depBal && depBal.balance) || 0)));
+        const depHidden = !!(depBal && depBal.forbidden);   // DEPOSIT_ACCESS_V1
         const depPending = ((depBal && depBal.rows) || [])
             .filter((d) => d.status === 'pending')
             .reduce((n, d) => n + Number(d.amount || 0), 0);
@@ -485,11 +486,12 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
             // DEPOSIT_VISIBLE_V1 — кошелёк стоит рядом с долгом: два ответа на
             // один вопрос «сколько денег у этого пациента».
             statCell('Wallet',   depWallet > 0 ? 'var(--primary-700, #0e6e5e)' : '#2563eb', 'Депозит',
-                (depBal ? fmtPrice(depWallet) : '…') + ' сум',
-                depPending > 0 ? 'ждёт приёма кассой: ' + fmtPrice(depPending)
+                depHidden ? '—' : (depBal ? fmtPrice(depWallet) : '…') + ' сум',
+                depHidden ? 'видят касса и регистратура'
+                    : depPending > 0 ? 'ждёт приёма кассой: ' + fmtPrice(depPending)
                     : (depWallet > 0 ? 'можно оплатить услуги' : 'нет предоплаты'),
                 depWallet > 0 ? 'var(--primary-700, #0e6e5e)' : null,
-                () => openDepositModal()),
+                depHidden ? null : () => openDepositModal()),
             statCell('Receipt',  outstanding > 0 ? 'var(--crit-600, #dc2626)' : 'var(--ok-600, #16a34a)', 'Баланс счёта',
                 fmtPrice(outstanding) + ' сум',
                 outstanding > 0 ? 'долг' : 'оплачено',
@@ -615,6 +617,7 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
             h('div', { class: 'num', style: { fontSize: '17px', fontWeight: 800, marginTop: '4px', color: color || 'var(--ink-900)' } }, value),
         );
 
+        const depHidden = !!(depBal && depBal.forbidden);   // DEPOSIT_ACCESS_V1
         const summary = h('div', { class: 'card' },
             h('div', { class: 'card-header' }, h('h3', null, Icon('Chart', { size: 15 }), ' Сводка')),
             h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', padding: '14px 18px 18px' } },
@@ -622,7 +625,7 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
                 miniTile('Receipt', 'Баланс счёта', fmtPrice(outstanding) + ' сум', outstanding > 0 ? 'var(--crit-600)' : 'var(--ok-700)'),
                 // DEPOSIT_VISIBLE_V1 — та же цифра, что и в шапке.
                 miniTile('Wallet', 'Депозит',
-                    (depBal ? fmtPrice(Math.max(0, Math.round(Number(depBal.balance || 0)))) : '…') + ' сум',
+                    depHidden ? '—' : (depBal ? fmtPrice(Math.max(0, Math.round(Number(depBal.balance || 0)))) : '…') + ' сум',
                     (depBal && Number(depBal.balance) > 0) ? 'var(--primary-700, #0e6e5e)' : null),
                 miniTile('Coins', 'Кэшбэк', '0 сум'),
                 miniTile('ID', 'Полис', payerName || '—'),
@@ -1569,8 +1572,9 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
         // идут за вопросом «сколько денег у этого пациента», и предоплата — часть
         // ответа: счета показывают, сколько он ДОЛЖЕН, депозит — сколько уже внёс.
         let bal = { balance: 0, rows: [] };
+        let depForbidden = false;   // DEPOSIT_ACCESS_V1
         try { bal = await rpcDeposits('deposit_balance', { patient_id: patient.id }); }
-        catch (e) { /* модалка работает и без депозитов */ }
+        catch (e) { depForbidden = isForbidden(e); /* иначе модалка работает и без депозитов */ }
         const pending = (bal.rows || []).filter(d => d.status === 'pending');
 
         const depLine = h('div', {
@@ -1581,7 +1585,9 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
             },
         },
             h('span', { style: { fontSize: '12.5px', color: 'var(--ink-700)' } }, 'Депозит (предоплата):'),
-            h('b', { class: 'num', style: { fontSize: '15px', color: 'var(--primary-700)' } }, fmtPrice(bal.balance) + ' сум'),
+            depForbidden
+                ? h('span', { class: 'muted', style: { fontSize: '12.5px' } }, 'видят касса и регистратура')
+                : h('b', { class: 'num', style: { fontSize: '15px', color: 'var(--primary-700)' } }, fmtPrice(bal.balance) + ' сум'),
             // Заведённый, но не принятый кассой депозит — не деньги. Показываем
             // отдельно, иначе регистратура ждала бы, что баланс уже вырос.
             pending.length
@@ -1598,7 +1604,7 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
             rows.length
                 ? h('div', { style: { maxHeight: '52vh', overflow: 'auto' } }, ...rows)
                 : h('div', { class: 'empty' }, 'Счетов и оплат пока нет.'),
-        ], [depBtn]);
+        ], depForbidden ? [] : [depBtn]);
         depBtn.addEventListener('click', () => { modal.close(); openDepositModal(); });
     }
 
@@ -1657,14 +1663,28 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
                 if (patient) { paintHeader(); paintBody(); }
             })
             // Депозитов может не быть вовсе (старый сервер) — карточка работает и так.
-            .catch(() => { depBal = { balance: 0, rows: [] }; depBalBusy = false; });
+            // Перерисовать и здесь: без этого после отказа в шапке навсегда «…».
+            // Повторного запроса не будет — depBal уже задан.
+            .catch((e) => {
+                depBal = { balance: 0, rows: [], forbidden: isForbidden(e) };
+                depBalBusy = false;
+                if (patient) { paintHeader(); paintBody(); }
+            });
     }
 
     async function rpcDeposits(name, args) {
         const { data, error } = await supabase.rpc(name, args || {});
-        if (error) throw new Error(error.message || 'RPC failed');
+        if (error) {
+            const err = new Error(error.message || 'RPC failed');
+            err.code = error.code;   // DEPOSIT_ACCESS_V1 — 'forbidden' отличаем от «депозитов нет»
+            throw err;
+        }
         return data;
     }
+    // DEPOSIT_ACCESS_V1 — депозит видят касса, регистратура и админ. Отказ сервера
+    // — это «не вам», а не «ноль»: иначе медсестра читала «нет предоплаты» там,
+    // где предоплата лежит.
+    const isForbidden = (e) => !!(e && e.code === 'forbidden');
 
     // ---------------------------------------------------------------------
     // «Отметки» modal — edits notes + allergies + chronic conditions.

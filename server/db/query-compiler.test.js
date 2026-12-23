@@ -260,3 +260,16 @@ test('aliased/multi embed: unknown relation still 403, bad subcol still 400', ()
   assert.throws(() => compile({ table:'admission_transfers', op:'select',
     columns:'*, from:from_bed_id(secret)' }, { role:'admin', id:1 }), (e) => e instanceof CompileError && e.status === 400);
 });
+
+// PATIENT_DUP_NAMES_V1 — проверка дублей при регистрации ищет похожих по началу
+// фамилии и имени (data.js findDuplicateCandidates → ilike last_name/first_name).
+// Без этих колонок в filters сервер отвечал 400 «unknown filter column», клиент
+// глотал ошибку — и «Возможно, этот пациент уже есть» не срабатывал на опечатку.
+test('дубли пациентов: фильтр по началу фамилии и имени разрешён', () => {
+  for (const col of ['last_name', 'first_name']) {
+    const r = compile({ table: 'patients', op: 'select', columns: 'id,first_name,last_name',
+      filters: [{ col, op: 'ilike', val: 'Ка%' }] }, asRegistrar);
+    assert.match(r.sql, new RegExp(`lower_uni\\("patients"\\."${col}"\\) LIKE lower_uni\\(\\?\\)`, 'i'));
+    assert.deepEqual(r.params.slice(-1), ['Ка%']);
+  }
+});

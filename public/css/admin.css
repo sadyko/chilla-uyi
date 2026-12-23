@@ -780,6 +780,11 @@ input, select, textarea { font-family: inherit; font-size: inherit; color: inher
 .content-wide { max-width: 1480px; margin: 0 auto; }
 
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+@media (max-width: 600px) {
+    /* TABLET_FIT_V1 — на телефоне название и кнопки раздела не помещаются рядом:
+       без переноса кнопки выталкивали страницу шире экрана, и телефон уменьшал всё. */
+    .page-head { flex-wrap: wrap; }
+}
 .page-title { font-size: 22px; font-weight: 700; color: var(--ink-900); margin: 0 0 2px; letter-spacing: -0.015em; }
 .page-subtitle { color: var(--ink-500); font-size: 13.5px; margin: 0; }
 .page-head-actions { display: flex; gap: 8px; align-items: center; }
@@ -2380,6 +2385,11 @@ textarea:focus-visible,
     max-width: calc(100vw - 24px) !important;
     height: calc(100vh - 24px) !important;
     max-height: calc(100vh - 24px) !important;
+    /* TABLET_FIT_V1 — на телефоне и планшете 100vh выше видимой области (адресная
+       строка), и низ окна уходил под неё. dvh — видимая высота; на компьютере она
+       та же, что vh. Браузер без dvh пропустит эти две строки и оставит vh. */
+    height: calc(100dvh - 24px) !important;
+    max-height: calc(100dvh - 24px) !important;
 }
 .modal-card:not(.bedfs-card):not(.modal-compact) > .modal-body { flex: 1 1 auto; min-height: 0; }
 
