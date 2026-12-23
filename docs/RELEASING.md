@@ -29,6 +29,8 @@ Version numbers below (`1.2.0`, `1.3.0`) are examples.
    characters.
 3. Run `npm run release -- 1.3.0`. Plain `npm run release 1.3.0` also works with
    npm 7 and later (checked with npm 11.9).
+   Or double-click `Publish.cmd` in the repo folder and type the number: it
+   runs the same script.
 4. Watch CI (section 1.2).
 5. Wait for the Telegram message from the clinic (sections 1.3 and 1.4).
 
