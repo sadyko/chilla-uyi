@@ -21,7 +21,9 @@ process.on('exit', () => {
 });
 
 export function tmpDir(prefix = 'chilla-upd-') {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  // TESTKIT_LONG_TMP_V1 — the long name: GitHub's runner has temp under
+  // C:\Users\RUNNER~1, and setup rightly refuses a folder name with «~».
+  const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   made.push(d);
   return d;
 }
