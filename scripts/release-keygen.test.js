@@ -141,3 +141,29 @@ test('afterText: the release key goes to the GitHub secret; the recovery key nev
   assert.match(rec, /del "P"/);
   assert.match(afterText('recovery', r, { privateGiven: true }), /If that is not already the USB stick/);
 });
+
+// KEYGEN_DRIVE_ROOT_V1 — the owner writes the key straight onto a USB stick, so
+// its folder is the root of a drive (E:\). On Windows, Node's recursive mkdir of
+// a drive root fails with EPERM even though the folder is there, and the very
+// first real run stopped: «EPERM: operation not permitted, mkdir 'E:\'». Here
+// mkdir of an existing folder fails the same way; the key must still be written.
+test('makeKeyPair writes onto the root of a drive: it does not mkdir a folder that exists', () => {
+  const p = places();
+  const realMkdir = fs.mkdirSync;
+  fs.mkdirSync = (dir, opts) => {
+    if (fs.existsSync(dir)) { const e = new Error(`EPERM: operation not permitted, mkdir '${dir}'`); e.code = 'EPERM'; throw e; }
+    return realMkdir(dir, opts);
+  };
+  let r;
+  try { r = makeKeyPair({ kind: 'recovery', privateFile: p.priv, publicFile: p.pub, repo: p.repo }); }
+  finally { fs.mkdirSync = realMkdir; }
+  assert.ok(fs.existsSync(p.priv) && fs.existsSync(p.pub));
+  assert.equal(r.fingerprint, keyFingerprint(readPublicKeyFile(p.pub).key));
+});
+
+test('makeKeyPair still creates a missing folder for the key', () => {
+  const p = places();
+  const priv = path.join(p.usb, 'chilla', 'keys', 'chilla-recovery.key');
+  makeKeyPair({ kind: 'recovery', privateFile: priv, publicFile: p.pub, repo: p.repo });
+  assert.ok(fs.existsSync(priv));
+});

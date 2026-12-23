@@ -47,6 +47,14 @@ const inside = (file, dir) => {
  * where the file system has such modes.
  * @returns {{privateFile, publicFile, fingerprint}}  fingerprint: of the public key
  */
+// KEYGEN_DRIVE_ROOT_V1 — create the folder only when it is missing. The private
+// key goes straight onto a USB stick, i.e. into the root of a drive (E:\), and on
+// Windows Node's recursive mkdir of a drive root fails with EPERM although the
+// folder is there.
+function ensureDir(dir) {
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+}
+
 export function makeKeyPair({ kind = 'release', privateFile, publicFile, repo = REPO }) {
   if (!KINDS[kind]) throw new Error(`unknown key kind ${kind}`);
   if (!privateFile || !publicFile) throw new Error('makeKeyPair needs privateFile and publicFile');
@@ -63,9 +71,9 @@ export function makeKeyPair({ kind = 'release', privateFile, publicFile, repo = 
     }
   }
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  fs.mkdirSync(path.dirname(privateFile), { recursive: true });
+  ensureDir(path.dirname(privateFile));
   fs.writeFileSync(privateFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { flag: 'wx', mode: 0o600 });
-  fs.mkdirSync(path.dirname(publicFile), { recursive: true });
+  ensureDir(path.dirname(publicFile));
   fs.writeFileSync(publicFile, publicKey.export({ type: 'spki', format: 'pem' }), { flag: 'wx' });
   return { privateFile, publicFile, fingerprint: keyFingerprint(publicKey) };
 }
