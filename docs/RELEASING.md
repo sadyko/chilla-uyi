@@ -635,11 +635,15 @@ repository secret.
 Make it once, before the first release. You need two USB sticks. Below, the
 first one is `E:`.
 
-1. In the repo, in cmd:
+1. In the repo, in cmd or PowerShell:
 
    ```
-   npm run keygen:recovery -- --private E:\chilla-recovery.key
+   node scripts/release-keygen.mjs --recovery --private E:\chilla-recovery.key
    ```
+
+   (`npm run keygen:recovery -- --private …` is the same in cmd. In Windows
+   PowerShell npm can lose the `--`, and then `--private` never reaches the
+   script: the key lands on the PC instead of the stick.)
 
    It writes the private key straight onto the stick, and
    `server/updater/recovery-public-key.pem` into the repo. It prints the
