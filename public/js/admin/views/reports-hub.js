@@ -1057,7 +1057,9 @@ function ccrTile(label, value, tone, opts = {}) {
     } },
         h('div', { style: { fontSize: '11px', fontWeight: '700', letterSpacing: '.04em', textTransform: 'uppercase', color: 'var(--ink-500)' } }, label),
         h('div', { style: { fontSize: '24px', fontWeight: '800', marginTop: '4px', color: t.fg } }, opts.usd ? formatUsd(value) : ccrMoney(value)),
-        opts.note ? h('div', { style: { fontSize: '12px', fontWeight: '700', marginTop: '4px', color: 'var(--warn-700, #b45309)' } }, opts.note) : null);
+        opts.note ? h('div', { style: { fontSize: '12px', fontWeight: '700', marginTop: '4px', color: 'var(--warn-700, #b45309)' } }, opts.note) : null,
+        // CASH_DEPOSIT_V1 — opts.sub: спокойная строка под значением (сколько штук, доллары)
+        opts.sub ? h('div', { style: { fontSize: '12px', fontWeight: '600', marginTop: '4px', color: 'var(--ink-500)' } }, opts.sub) : null);
 }
 
 // Таблица с поиском под каждой колонкой. Отбор идёт в памяти: строки уже
@@ -1191,17 +1193,43 @@ function renderCashierReport(el, d, period) {
     el.appendChild(h('div', { style: { display: 'flex', gap: '14px', flexWrap: 'wrap' } },
         ccrTile('Общий доход', d.kpi.income, 'in'),
         ccrTile('Общий расход', d.kpi.expense, 'out'),
-        ccrTile('Итого (доход − расход)', d.kpi.net, 'net'),
+        // FIN_SHIFT_V1 — спека §9: инкассация и трансфер в казначейство деньги только
+        // сдают, размен из казначейства — получает; это не расход и не доход. Плитки
+        // стоят всегда, даже с нулём: итог складывается прямо с плиток. Это не ящик:
+        // в доходе и безнал, а обычного «Внести» и старта смены в нём нет — так и
+        // подписано.
+        ccrTile('Сдано (инкассация, казначейство)', d.kpi.handed_over || 0, 'out', {
+            note: d.kpi.handover_usd_unrated > 0 ? fmt('{n} без курса', { n: formatUsd(d.kpi.handover_usd_unrated) }) : '' }),
+        ccrTile('Получено на размен', d.kpi.change_received || 0, 'in'),
+        ccrTile('Итого (доход − расход − сдано + получено на размен)', d.kpi.net, 'net'),
         // USD_PAY_V1 — сколько из прихода и расхода пришло долларами. Доллары, у
         // которых не нашлось ни одного курса, в сумы не переведены — их видно.
         ccrTile('Приход: в т.ч. $', d.kpi.income_usd || 0, 'in', { usd: true }),
         ccrTile('Расход: в т.ч. $', d.kpi.expense_usd || 0, 'out', { usd: true,
-            note: d.kpi.expense_usd_unrated > 0 ? fmt('{n} без курса', { n: formatUsd(d.kpi.expense_usd_unrated) }) : '' })));
+            note: d.kpi.expense_usd_unrated > 0 ? fmt('{n} без курса', { n: formatUsd(d.kpi.expense_usd_unrated) }) : '' }),
+        // CASH_DEPOSIT_V1 — деньги, внесённые в кассу без пациента: не доход и не
+        // расход, в «Итого» не входят — доходом они станут в день, когда их прикрепят
+        // к пациенту. Сумы и доллары отдельно: курса у внесения нет. Сервер
+        // предыдущей версии поля не присылает — тогда и плитки нет.
+        d.kpi.unassigned_deposits ? ccrTile('Депозиты без пациента', Number(d.kpi.unassigned_deposits.uzs) || 0, 'in', {
+            sub: [fmt('{n} шт.', { n: Number(d.kpi.unassigned_deposits.n) || 0 }),
+                Number(d.kpi.unassigned_deposits.usd) ? formatUsd(d.kpi.unassigned_deposits.usd) : ''].filter(Boolean).join(' · ') }) : null));
 
     el.appendChild(ccrTable({ title: 'Поступления', tone: 'in', kind: 'income', period: period || '',
         columns: d.income.columns, rows: d.income.rows, numericCol: 5 }));
     el.appendChild(ccrTable({ title: 'Расходы', tone: 'out', kind: 'expense', period: period || '',
         columns: d.expense.columns, rows: d.expense.rows, numericCol: 3 }));
+    // FIN_SHIFT_V1 — сдано минусом, получено плюсом: «Итого» таблицы — на сколько
+    // они изменили ящик. Нет таких движений — нет и таблицы.
+    if (d.handover && Array.isArray(d.handover.rows) && d.handover.rows.length) {
+        el.appendChild(ccrTable({ title: 'Сдано и получено на размен', tone: 'out', kind: 'handover', period: period || '',
+            columns: d.handover.columns, rows: d.handover.rows, numericCol: d.handover.columns.indexOf('Сумма') }));
+    }
+    // CASH_DEPOSIT_V1 — кто и когда внёс деньги без пациента и к кому их прикрепили.
+    if (d.unassigned && Array.isArray(d.unassigned.rows) && d.unassigned.rows.length) {
+        el.appendChild(ccrTable({ title: 'Депозиты без пациента', tone: 'in', kind: 'unassigned', period: period || '',
+            columns: d.unassigned.columns, rows: d.unassigned.rows, numericCol: d.unassigned.columns.indexOf('Сумма') }));
+    }
 }
 
 // Почасовая гистограмма. Все 24 часа всегда на месте: «в 8 утра не звонят» —

@@ -181,7 +181,7 @@ export function salesKpiReport(db, args, user) {
     const kpi_amount = isNoAuthor ? 0 : Math.round(acc.money * kpi_pct / 100);
 
     const entry = {
-      name, kpi_pct, kpi_amount,
+      user_id: isNoAuthor ? null : key, name, kpi_pct, kpi_amount,
       row: [
         name, acc.crm, acc.patients_added, acc.paying_patients,
         acc.money, acc.money_new,
@@ -206,5 +206,13 @@ export function salesKpiReport(db, args, user) {
     return acc;
   }, { money: 0, money_new: 0, kpi_amount: 0 });
 
-  return { from, to, columns, rows: built.map((e) => e.row), totals };
+  // PAYROLL_V1 — id сотрудника и KPI к выплате на каждую строку, в том же порядке
+  // (у «(без автора)» id — null): «Финансы → Зарплата» берёт KPI по id, а не по
+  // ФИО и не по подписи колонки. Отдельными массивами, а не колонкой — колонка
+  // попала бы и на экран, и в Excel. Не row_ids: по row_ids «Отчёты» рисуют кнопку
+  // «Детали» (reports-hub.js), а расшифровки KPI нет.
+  return {
+    from, to, columns, rows: built.map((e) => e.row), totals,
+    user_ids: built.map((e) => e.user_id), kpi_amounts: built.map((e) => e.kpi_amount),
+  };
 }

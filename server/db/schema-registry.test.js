@@ -197,6 +197,10 @@ test('inpatient + lab-panel tables (025): staff read, correct write actors', () 
   assert.ok(canWrite('med_administrations', 'insert', 'nurse'));
   assert.ok(canWrite('admission_services', 'insert', 'nurse'));
   assert.ok(canWrite('admission_transfers', 'insert', 'nurse'));
+  // ADMISSION_BILLED_LINK_V1 — invoice_item_id ("already billed") is written only by the
+  // billing RPCs; through /api/db it would let a stay line be billed twice or never.
+  assert.ok(!writableColumns('admission_services', 'update').includes('invoice_item_id'));
+  assert.ok(!writableColumns('admission_services', 'insert').includes('invoice_item_id'));
   assert.ok(!canWrite('admission_prescriptions', 'insert', 'lab'));   // lab has no place in inpatient orders
   // lab role owns the panel catalog (lab-settings.js); nurses do not
   assert.ok(canWrite('lab_panels', 'insert', 'lab'));

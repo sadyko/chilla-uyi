@@ -38,6 +38,9 @@ export async function verifyLogin(username, password) {
     const uname = String(username || '').trim();
     if (!uname || !password) return { error: 'Enter a username and password.' };
     const { data, error } = await supabase.auth.signInWithPassword({ username: uname, password });
+    // LOGIN_LOCKED_V1 — 5 misses lock the login for 5 minutes (429 locked): say so, or the
+    // right password keeps reading «wrong password» and the user thinks it was changed.
+    if (error && error.code === 'locked') return { error: 'Too many attempts. Try again in a few minutes.' };
     if (error) return { error: 'Wrong username or password.' };
     const user = data && data.user;
     if (!user) return { error: 'Login returned no session.' };

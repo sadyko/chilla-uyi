@@ -14,7 +14,7 @@
 // the raw key — so partially translated views never blow up; they just show
 // English alongside whatever has been translated.
 
-import { STRINGS } from './i18n-strings.js?v=docsmodern1';
+import { STRINGS } from './i18n-strings.js?v=fin2';
 
 const I18N = {
     en: {

@@ -9,6 +9,7 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, field, checkField, Ring, initials, Tag } from '../ui.js';
+import { tr } from '../i18n.js';
 import { phoneInput } from '../phone-input.js?v=ph1';
 import { importExportButtons } from './section-import-export.js?v=aug17e';   // DATA_TRANSFER_V1
 import { soleBranchId } from '../branch-context.js?v=bc3';                  // SOLE_BRANCH_V1
@@ -29,6 +30,7 @@ const STAFF_TYPES = [['doctor', 'Врачи'], ['admin_staff', 'Админист
 const DOCTOR_CATEGORIES = [['', '—'], ['highest', 'Высшая'], ['first', 'Первая'], ['second', 'Вторая'], ['none', 'Без категории']];
 const EMPLOYMENT_TYPES = [['', '—'], ['official', 'Официально'], ['civil_law', 'ГПХ (договор)'], ['unofficial', 'Неофициально']];
 const SALARY_TYPES = [['', '—'], ['fixed', 'Оклад'], ['percentage', 'Процент от выручки'], ['fix_plus_kpi', 'Оклад + KPI']];
+const SALARY_CURRENCIES = [['UZS', 'сум'], ['USD', '$']];   // PAYROLL_V1 — «Валюта оклада»
 const DAYS = [['mon', 'Пн'], ['tue', 'Вт'], ['wed', 'Ср'], ['thu', 'Чт'], ['fri', 'Пт'], ['sat', 'Сб'], ['sun', 'Вс']];
 const roleLabel = (r) => (ROLES.find(x => x[0] === r) || [r, r])[1];
 const staffLabel = (s) => (STAFF_TYPES.find(x => x[0] === s) || ['', 'Не выбрана'])[1];
@@ -200,7 +202,7 @@ async function paint(root) {
             toast((u.full_name || u.username) + ' — снова активен', 'ok');
             await paint(root);
         } catch (e) {
-            toast(e.message || 'Не удалось активировать.', 'fail');
+            toast(tr(e.message || 'Не удалось активировать.'), 'fail');   // USERS_ROUTE_I18N_V1 — отказ сервера переведённым
             if (btn.isConnected) btn.disabled = false;
         }
     }
@@ -345,7 +347,7 @@ function openEditor(user, root) {
         last_name: '', first_name: '', middle_name: '', phone: '', email: '',
         staff_type: '', scheduling_mode: 'schedulable', department_id: '', is_doctor: false,
         specialty: '', doctor_category: '', hire_date: '', license_number: '', license_expiry_date: '',
-        branch_id: '', room_id: '', employment_type: '', salary_type: '', salary_fixed: '', salary_percent: '',
+        branch_id: '', room_id: '', employment_type: '', salary_type: '', salary_fixed: '', salary_currency: 'UZS', salary_percent: '',
         working_hours: {}, service_rates: [], referral_rates: [],
         username: '', password: '', role: 'registrar', extra_roles: [], is_active: true,
         // SOLE_BRANCH_V1 — филиал в клинике один: подставляем его сразу, чтобы
@@ -366,6 +368,7 @@ function openEditor(user, root) {
             room_id: user.room_id != null ? String(user.room_id) : '',   // DOCTOR_ROOM_ASSIGN_V1
             employment_type: user.employment_type || '', salary_type: user.salary_type || '',
             salary_fixed: user.salary_fixed ? String(user.salary_fixed) : '', salary_percent: user.salary_percent ? String(user.salary_percent) : '',
+            salary_currency: user.salary_currency === 'USD' ? 'USD' : 'UZS',   // PAYROLL_V1
             working_hours: parseHours(user.working_hours),
             service_rates: loadRates(user.service_rates),
             referral_rates: loadRates(user.referral_rates),
@@ -506,7 +509,11 @@ function openEditor(user, root) {
                     ? hint('Кабинеты настраиваются в Настройки → Этажи и кабинеты.') : null);
         } else if (active === 'salary') {
             body.append(head('Занятость и зарплата', 'Тип занятости и модель оплаты.'),
-                grid(field('Тип занятости', sel('employment_type', EMPLOYMENT_TYPES)), field('Тип зарплаты', sel('salary_type', SALARY_TYPES)), field('Оклад (сум)', numf('salary_fixed', '0')), field('Процент (%)', numf('salary_percent', '0'))),
+                // PAYROLL_V1 — оклад бывает в сумах или в долларах: «Валюта оклада» стоит
+                // рядом с ним, и надпись «Оклад» больше не обещает сумы.
+                grid(field('Тип занятости', sel('employment_type', EMPLOYMENT_TYPES)), field('Тип зарплаты', sel('salary_type', SALARY_TYPES)),
+                    field('Оклад', numf('salary_fixed', '0')), field('Валюта оклада', sel('salary_currency', SALARY_CURRENCIES)),
+                    field('Процент (%)', numf('salary_percent', '0'))),
                 hint('Оклад — для «Оклад» / «Оклад + KPI». Процент — для «Процент» / «Оклад + KPI».'));
         } else if (active === 'schedule') {
             body.append(head('Рабочее время', 'Дни и часы работы сотрудника.'), buildHours(emp, markDirty));
@@ -577,7 +584,7 @@ function openEditor(user, root) {
             close();
             await paint(root);
         } catch (e) {
-            toast(e.message || 'Не удалось удалить сотрудника.', 'fail');
+            toast(tr(e.message || 'Не удалось удалить сотрудника.'), 'fail');   // USERS_ROUTE_I18N_V1
         } finally {
             if (deleteBtn.isConnected) deleteBtn.disabled = false;
         }
@@ -611,6 +618,7 @@ function openEditor(user, root) {
             room_id: emp.room_id ? Number(emp.room_id) : null,
             employment_type: emp.employment_type || '', salary_type: emp.salary_type || '',
             salary_fixed: Number(emp.salary_fixed) || 0, salary_percent: Number(emp.salary_percent) || 0, working_hours: JSON.stringify(emp.working_hours || {}),
+            salary_currency: emp.salary_currency === 'USD' ? 'USD' : 'UZS',   // PAYROLL_V1
             service_rates: asArr(emp.service_rates), referral_rates: asArr(emp.referral_rates),
             role: emp.role, extra_roles: (emp.extra_roles || []).filter(r => r !== emp.role), is_active: !!emp.is_active,
         };
@@ -621,7 +629,7 @@ function openEditor(user, root) {
             if (isEdit) await api('/' + user.id, { method: 'PATCH', body: JSON.stringify(payload) });
             else await api('', { method: 'POST', body: JSON.stringify({ ...payload, username: emp.username.trim() }) });
             toast('Сотрудник сохранён', 'ok'); close(); await paint(root);
-        } catch (e) { toast(e.message || 'Не удалось сохранить.', 'fail'); saveBtn.disabled = false; saveBtn.textContent = prev; }
+        } catch (e) { toast(tr(e.message || 'Не удалось сохранить.'), 'fail'); saveBtn.disabled = false; saveBtn.textContent = prev; }   // отказ сервера — переведённым
     }
 
     overlay.appendChild(h('div', { class: 'modal-card', style: { width: '960px', maxWidth: 'calc(100vw - 32px)', height: 'min(90vh, 780px)', display: 'flex', flexDirection: 'column' } },

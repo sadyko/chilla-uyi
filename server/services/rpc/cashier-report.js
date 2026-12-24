@@ -8,7 +8,8 @@
 // Доход — это ПЛАТЕЖИ (payments), а не выставленные счета: выставленный и
 // неоплаченный счёт денег в кассу не принёс, и складывать его с наличными
 // значит показать доход, которого нет. Расход — движения кассы наружу
-// (cash_movements kind='out'): инкассация, закупка на месте, возврат.
+// (cash_movements kind='out'): закупка на месте, возврат. Инкассация и трансфер
+// в казначейство — не расход (FIN_SHIFT_V1, спека §9): строка «Сдано».
 //
 // Время местное (domain/day.js): платёж в 23:40 при UTC+5 иначе попал бы в
 // следующие сутки, и суточная касса не сошлась бы с бумажной.
@@ -16,6 +17,7 @@
 import { localDate, inLocalRange } from '../domain/day.js';
 import { inflowSql } from '../../../public/js/shared/payment-methods.js';   // CASH_RECONCILE_V1
 import { rateFor } from './fx-rates.js';   // USD_PAY_V1
+import { tillCategoryFor } from '../finance/till-map.js';   // FIN_SHIFT_V1 — строка без статьи (предыдущая версия)
 
 const METHOD_RU = {
   cash: 'Наличные', card: 'Карта', acquiring: 'Эквайринг',
@@ -85,15 +87,38 @@ export function cashierReport(db, args, _user) {
   // любой выбор филиала давал расход «0» при реальных миллионах.
   const moveBranchSql = branchIds.length
     ? ` AND (sh.branch_id IN (${branchIds.map(() => '?').join(',')}) OR sh.branch_id IS NULL)` : '';
-  const expense = db.prepare(`
-    SELECT m.id, m.amount, m.article, m.note, m.currency, ${localDate('m.created_at')} AS day,
+  // FIN_SHIFT_V1 — спека §9. Внутренние статьи (Инкассация, Трансфер в
+  // казначейство, Размен из казначейства) деньги только передают между ящиком и
+  // остальной Кассой: это не расход. «Изъять» по ним — строка «Сдано», «Внести»
+  // — «Получено на размен». Решает статья (category_id, а у строки предыдущей
+  // версии — её текст через tillCategoryFor), а не имя: статью можно переименовать.
+  const internalCat = new Set(db.prepare('SELECT id FROM fin_categories WHERE internal = 1').all().map((c) => c.id));
+  // CASH_DEPOSIT_V1 — депозиты без пациента (rpc/deposits.js): внесение — своя
+  // строка отчёта «Депозиты без пациента», не доход и не расход; изъятие при
+  // прикреплении к пациенту — не расход: те же деньги пришли доходом, оплатой
+  // счёта DEP-… в день прикрепления.
+  const depositCat = new Map(db.prepare(`SELECT id, system_code FROM fin_categories
+     WHERE system_code IN ('deposit_unassigned', 'deposit_attached')`).all().map((c) => [c.id, c.system_code]));
+  const moves = db.prepare(`
+    SELECT m.id, m.kind, m.amount, m.article, m.note, m.currency, m.category_id, ${localDate('m.created_at')} AS day,
            strftime('%H:%M', m.created_at, 'localtime') AS at,
-           COALESCE(u.full_name, '—') AS author
+           COALESCE(u.full_name, '—') AS author,
+           dep.deposit_number AS dep_no, dp.full_name AS dep_patient
       FROM cash_movements m
       LEFT JOIN cash_shifts sh ON sh.id = m.shift_id
       LEFT JOIN users u        ON u.id = m.created_by
-     WHERE m.kind = 'out' AND ${inLocalRange('m.created_at')}${moveBranchSql}
-     ORDER BY m.created_at DESC`).all(from, to, ...branchIds);
+      LEFT JOIN patient_deposits dep ON dep.id = m.attached_deposit_id
+      LEFT JOIN patients dp    ON dp.id = dep.patient_id
+     WHERE ${inLocalRange('m.created_at')}${moveBranchSql}
+     ORDER BY m.created_at DESC, m.id DESC`).all(from, to, ...branchIds);
+  for (const m of moves) {
+    m.internal = internalCat.has(m.category_id != null ? m.category_id : tillCategoryFor(m.article, m.kind));
+    m.deposit = depositCat.get(m.category_id) || null;
+  }
+  // Обычное «Внести» в отчёт кассира, как и раньше, не входит.
+  const expense = moves.filter((m) => m.kind === 'out' && !m.internal && !m.deposit);
+  const handover = moves.filter((m) => m.internal && !m.deposit);
+  const unassigned = moves.filter((m) => m.deposit === 'deposit_unassigned' && m.kind === 'in');
 
   // USD_PAY_V1 — долларовый расход оценивается по курсу OFB того дня; без
   // курса — 0 сумов и пометка, чтобы дыра была видна, а не спрятана.
@@ -105,13 +130,15 @@ export function cashierReport(db, args, _user) {
     return rateMemo.get(day);
   };
   let unrated = 0;   // доллары без единого курса: в сумах они 0, но об этом надо знать
-  for (const r of expense) {
+  let handoverUnrated = 0;
+  for (const r of moves) {
+    if (r.deposit) { r.usd = null; r.rate = null; continue; }   // CASH_DEPOSIT_V1 — в сумы не переводятся: ниже по валютам
     if (r.currency === 'USD') {
       const rate = dayRate(r.day);
       r.usd = Number(r.amount) || 0;
       r.rate = rate;
       r.amount = rate ? Math.round(r.usd * rate) : 0;
-      if (!rate) unrated += r.usd;
+      if (!rate) { if (r.internal) handoverUnrated += r.usd; else if (r.kind === 'out') unrated += r.usd; }
     } else { r.usd = null; r.rate = null; }
   }
   const usdCell = (v) => (v == null ? '' : v);
@@ -123,6 +150,15 @@ export function cashierReport(db, args, _user) {
 
   const incomeTotal = income.reduce((n, r) => n + num(r.amount), 0);
   const expenseTotal = expense.reduce((n, r) => n + num(r.amount), 0);
+  const handedOut = handover.filter((r) => r.kind === 'out');
+  const changeIn = handover.filter((r) => r.kind === 'in');
+  const handedTotal = handedOut.reduce((n, r) => n + num(r.amount), 0);
+  const changeTotal = changeIn.reduce((n, r) => n + num(r.amount), 0);
+  const usdOf = (rows) => round2(rows.reduce((n, r) => n + (r.usd || 0), 0));
+  // Сдано — минусом, получено — плюсом: столбец «Сумма» складывается в то, на
+  // сколько они изменили ящик.
+  const sign = (r) => (r.kind === 'out' ? -1 : 1);
+  const HANDOVER_RU = { out: 'Сдано', in: 'Получено на размен' };
 
   const incomeColumns = ['Дата', 'Услуга', 'Врач', 'Пациент', 'Способ оплаты', 'Сумма', '$', 'Курс', 'Счёт', 'Кассир'];
   const incomeRows = income.map((r) => [
@@ -142,6 +178,29 @@ export function cashierReport(db, args, _user) {
     MOVE_RU[r.article] || r.article || '—', num(r.amount),
     usdCell(r.usd), r.currency === 'USD' ? (r.rate || 'нет курса') : '', r.author,
   ]);
+  const handoverColumns = ['Дата', 'Движение', 'Статья', 'Комментарий', 'Сумма', '$', 'Курс', 'Провёл'];
+  const handoverRows = handover.map((r) => [
+    r.day + ' ' + (r.at || ''), HANDOVER_RU[r.kind], r.article || '—', r.note || '',
+    sign(r) * num(r.amount), r.usd == null ? '' : sign(r) * r.usd,
+    r.currency === 'USD' ? (r.rate || 'нет курса') : '', r.author,
+  ]);
+
+  // CASH_DEPOSIT_V1 — «Депозиты без пациента»: сколько и в какой валюте, кто
+  // принял и к кому потом прикрепили. Сумы и доллары — отдельными колонками: курса
+  // у внесения нет, и пересчёт выдумал бы сумму. В «Итого» и в плоскую выгрузку
+  // они не входят: это не доход (доходом они станут в день прикрепления).
+  const unassignedKpi = { n: unassigned.length, uzs: 0, usd: 0 };
+  for (const r of unassigned) {
+    if (r.currency === 'USD') unassignedKpi.usd = round2(unassignedKpi.usd + (Number(r.amount) || 0));
+    else unassignedKpi.uzs = round2(unassignedKpi.uzs + (Number(r.amount) || 0));
+  }
+  const unassignedColumns = ['Дата', 'Сумма', '$', 'Принял', 'Примечание', 'Прикреплён'];
+  const unassignedRows = unassigned.map((r) => [
+    r.day + ' ' + (r.at || ''),
+    r.currency === 'USD' ? '' : num(r.amount), r.currency === 'USD' ? Number(r.amount) || 0 : '',
+    r.author, r.note || '',
+    r.dep_no ? r.dep_no + (r.dep_patient ? ' · ' + r.dep_patient : '') : '—',
+  ]);
 
   // Плоская выгрузка для кнопки «Скачать Excel» наверху: один лист, где
   // видно и приход, и расход — иначе владельцу пришлось бы качать два файла
@@ -159,12 +218,26 @@ export function cashierReport(db, args, _user) {
     ...expense.map((r) => ['Расход', r.day + ' ' + (r.at || ''), r.note || r.article || '—',
       MOVE_RU[r.article] || r.article || '—', '', '', -num(r.amount),
       r.usd == null ? '' : -r.usd, r.currency === 'USD' ? (r.rate || 'нет курса') : '', '', r.author]),
+    ...handover.map((r) => [HANDOVER_RU[r.kind], r.day + ' ' + (r.at || ''), r.note || r.article || '—',
+      r.article || '—', '', '', sign(r) * num(r.amount),
+      r.usd == null ? '' : sign(r) * r.usd, r.currency === 'USD' ? (r.rate || 'нет курса') : '', '', r.author]),
   ];
 
   return {
-    kpi: { income: incomeTotal, expense: expenseTotal, net: incomeTotal - expenseTotal, income_usd: incomeUsd, expense_usd: expenseUsd, expense_usd_unrated: round2(unrated) },
+    kpi: {
+      income: incomeTotal, expense: expenseTotal,
+      // FIN_SHIFT_V1 — итог: приход − расход − сдано + получено на размен (не ящик:
+      // в приходе и безнал, обычного «Внести» и старта смены нет).
+      handed_over: handedTotal, change_received: changeTotal,
+      net: incomeTotal - expenseTotal - handedTotal + changeTotal,
+      income_usd: incomeUsd, expense_usd: expenseUsd, expense_usd_unrated: round2(unrated),
+      handed_over_usd: usdOf(handedOut), change_received_usd: usdOf(changeIn), handover_usd_unrated: round2(handoverUnrated),
+      unassigned_deposits: unassignedKpi,   // CASH_DEPOSIT_V1 — {n, uzs, usd}
+    },
     income: { columns: incomeColumns, rows: incomeRows, total: incomeTotal },
     expense: { columns: expenseColumns, rows: expenseRows, total: expenseTotal },
+    handover: { columns: handoverColumns, rows: handoverRows, total: changeTotal - handedTotal },
+    unassigned: { columns: unassignedColumns, rows: unassignedRows, total: unassignedKpi.uzs, usd: unassignedKpi.usd },
     columns, rows,
   };
 }

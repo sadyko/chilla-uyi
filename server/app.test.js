@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { openDb } from './db/connection.js';
 import { migrate } from './db/migrate.js';
 import { hashPassword } from './services/auth.js';
@@ -315,5 +316,39 @@ test('/api/rpc: unknown function is a clean 501, auth required', async () => {
     assert.equal((await res.json()).error.code, 'rpc_not_implemented');
     res = await fetch(`${base}/api/rpc/does_not_exist`, { method:'POST', headers:{'Content-Type':'application/json'}, body:'{}' });
     assert.equal(res.status, 401);
+  } finally { server.close(); }
+});
+
+// APP_VERSION_V1 — nothing is told before login: /api/health answers exactly what it did.
+test('/api/health stays exactly { ok: true }', async () => {
+  const { server, base } = await startServer();
+  try {
+    const res = await fetch(`${base}/api/health`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true });
+  } finally { server.close(); }
+});
+
+// APP_VERSION_V1 — «Версия X» for every logged-in role; the value is package.json's.
+test('/api/rpc/app_version: package.json version for any logged-in role, 401 without a session', async () => {
+  const { db, server, base } = await startServer();
+  try {
+    const expected = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+    assert.equal(typeof expected, 'string');
+
+    let res = await post(base, '/api/rpc/app_version', {});
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).error.code, 'unauthorized');
+
+    db.prepare('INSERT INTO users (username, password_hash, full_name, role) VALUES (?,?,?,?)')
+      .run('till', hashPassword('password2'), 'Test Cashier', 'cashier');
+    for (const [username, password] of [['boss', 'password1'], ['till', 'password2']]) {
+      res = await post(base, '/api/auth/login', { username, password });
+      assert.equal(res.status, 200, username);
+      const cookie = res.headers.get('set-cookie').split(';')[0];
+      res = await post(base, '/api/rpc/app_version', {}, cookie);
+      assert.equal(res.status, 200, username);
+      assert.deepEqual(await res.json(), { data: { version: expected } }, username);
+    }
   } finally { server.close(); }
 });

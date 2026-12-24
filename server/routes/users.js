@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { requireRole } from '../middleware/auth.js';
 import { hashPassword } from '../services/auth.js';
 import { VALID_ROLES } from '../services/roles.js';
+import { SALARY_CURRENCIES, parseKpiLinks, readKpiLinks } from '../services/finance/salary-terms.js';   // PAYROLL_V1
+import { salaryTerms, sameJson, writePayrollLog } from '../services/finance/payroll-log.js';   // PAYROLL_LOG_V1
 
 export { VALID_ROLES };
 
@@ -74,6 +76,19 @@ export function parseEmployeeFields(body, db, currentRole) {
     const n = Number(body.salary_percent);
     if (!Number.isFinite(n) || n < 0 || n > 100) return { ok: false, message: 'Invalid salary_percent.' };
     fields.salary_percent = n;
+  }
+  // PAYROLL_V1 — валюта оклада («Валюта оклада» рядом с «Оклад»): сумы или доллары.
+  if (body.salary_currency !== undefined) {
+    if (!SALARY_CURRENCIES.includes(body.salary_currency)) return { ok: false, message: 'Unknown salary currency (UZS or USD).' };
+    fields.salary_currency = body.salary_currency;
+  }
+  // PAYROLL_V1 — KPI, к которым привязана премия. Редактор слал их и раньше, а
+  // маршрут молча выбрасывал: у «Оклад + KPI» гонорар за услуги не включался ни в
+  // кабинете врача, ни в зарплате. Пустое или null — снять все.
+  if (body.kpi_links !== undefined) {
+    const links = parseKpiLinks(body.kpi_links);
+    if (!links) return { ok: false, message: 'kpi_links must be a list of: consultations, services, revenue, referrals, lab_tests, surgeries.' };
+    fields.kpi_links = JSON.stringify(links);
   }
 
   if (body.staff_type !== undefined) {
@@ -164,6 +179,16 @@ export function parseEmployeeFields(body, db, currentRole) {
   }
 
   return { ok: true, fields };
+}
+
+// PAYROLL_V1 — доллары выдают целыми купюрами: оклад в $ — целое число. Сверяется то,
+// что станет в карточке: присланное поверх записанного (current — строка до правки).
+const USD_SALARY_WHOLE = 'Оклад в долларах — целым числом.';
+function fractionalUsdSalary(fields, current = {}) {
+  if (fields.salary_fixed === undefined && fields.salary_currency === undefined) return false;
+  const cur = fields.salary_currency !== undefined ? fields.salary_currency : (current.salary_currency || 'UZS');
+  const fixed = fields.salary_fixed !== undefined ? fields.salary_fixed : Number(current.salary_fixed) || 0;
+  return cur === 'USD' && !Number.isInteger(fixed);
 }
 
 const MAX_RATE_ENTRIES = 5000;
@@ -281,7 +306,8 @@ export function employeeView(u) {
     department_id: u.department_id, position: u.position, doctor_category: u.doctor_category,
     hire_date: u.hire_date, license_number: u.license_number, license_expiry_date: u.license_expiry_date,
     employment_type: u.employment_type, salary_type: u.salary_type,
-    salary_fixed: u.salary_fixed, salary_percent: u.salary_percent,
+    salary_fixed: u.salary_fixed, salary_currency: u.salary_currency, salary_percent: u.salary_percent,   // PAYROLL_V1
+    kpi_links: readKpiLinks(u.kpi_links),   // PAYROLL_V1
     staff_type: u.staff_type, scheduling_mode: u.scheduling_mode, branch_id: u.branch_id,
     room_id: u.room_id,   // DOCTOR_ROOM_ASSIGN_V1 — без этого карточка не покажет уже назначенный кабинет
     working_hours: u.working_hours, service_rate_default: u.service_rate_default,
@@ -320,6 +346,7 @@ export function userRoutes(db) {
     const parsed = parseEmployeeFields(req.body, db);
     if (!parsed.ok) return bad(res, parsed.message);
     const ef = parsed.fields;
+    if (fractionalUsdSalary(ef)) return bad(res, USD_SALARY_WHOLE);
 
     const hasNameParts = req.body && (req.body.last_name !== undefined || req.body.first_name !== undefined || req.body.middle_name !== undefined);
     const finalFullName = hasNameParts ? deriveFullName(ef) : full_name.slice(0, 100).trim();
@@ -361,6 +388,7 @@ export function userRoutes(db) {
     const parsed = parseEmployeeFields(req.body, db, user.role);
     if (!parsed.ok) return bad(res, parsed.message);
     const ef = parsed.fields;
+    if (fractionalUsdSalary(ef, user)) return bad(res, USD_SALARY_WHOLE);
 
     // If any name part was supplied, recompute full_name from the merged
     // (existing + incoming) parts rather than from the incoming ones alone,
@@ -391,7 +419,13 @@ export function userRoutes(db) {
       password !== undefined ? hashPassword(password) : null,
       ...efKeys.map(k => ef[k]),
     ];
-    db.prepare(`UPDATE users SET ${setClauses.join(', ')} WHERE id = ?`).run(...values, user.id);
+    db.transaction(() => {
+      db.prepare(`UPDATE users SET ${setClauses.join(', ')} WHERE id = ?`).run(...values, user.id);
+      // PAYROLL_LOG_V1 — оклад и условия из карточки — в журнал зарплаты, кто поменял.
+      const before = salaryTerms(user);
+      const after = salaryTerms(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id));
+      if (!sameJson(before, after)) writePayrollLog(db, req.user, { employee_id: user.id, action: 'card', before, after });
+    })();
     // Deactivation OR password reset must end the target's sessions (a reset
     // is the standard response to a suspected compromise). The acting admin's
     // own session survives a self password change.
@@ -427,13 +461,24 @@ export function userRoutes(db) {
     }
 
     const name = user.full_name || user.username;
-    db.transaction(() => {
-      for (const ref of STAFF_CONFIG_REFS) {
-        for (const col of ref.columns) db.prepare(`DELETE FROM "${ref.table}" WHERE "${col}" = ?`).run(user.id);
+    try {
+      db.transaction(() => {
+        for (const ref of STAFF_CONFIG_REFS) {
+          for (const col of ref.columns) db.prepare(`DELETE FROM "${ref.table}" WHERE "${col}" = ?`).run(user.id);
+        }
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+        db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+      })();
+    } catch (e) {
+      // STAFF_DELETE_FK_V1 — проверка выше знает каждую ссылку на users, но база —
+      // последнее слово (строку могли записать между проверкой и удалением). Отказ по
+      // внешнему ключу — это «на сотрудника ссылаются», а не сбой сервера: транзакция
+      // откатилась, сотрудник цел.
+      if (e && e.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+        return res.status(409).json({ error: { code: 'conflict', message: STAFF_FK_REFUSAL } });
       }
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
-      db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
-    })();
+      throw e;
+    }
 
     res.json({ deleted: true, id: user.id, name });
   });
@@ -441,16 +486,22 @@ export function userRoutes(db) {
   return r;
 }
 
+const STAFF_FK_REFUSAL = 'На сотрудника ссылаются записи в базе — удалить его нельзя. '
+  + 'Отключите учётную запись: сотрудник исчезнет из выбора и не сможет войти, а записи останутся целыми.';
+
 // STAFF_DELETE_V1 — tables recording WHAT AN EMPLOYEE DID. A reference from any
 // of these means the roster row is the only thing that still names the person on
 // a visit, a bill, a shift or an audit line, so it has to survive. Labels are
 // user-facing (Russian, like the rest of the admin UI).
-const STAFF_HISTORY_REFS = [
+// STAFF_DELETE_FK_V1 — every foreign key to users that does not cascade has a row
+// here or in STAFF_CONFIG_REFS (staff-delete-fk.test.js checks it on a fresh DB);
+// one added later without a row is still found by unlistedUserRefs() below.
+export const STAFF_HISTORY_REFS = [
   { table: 'visits',                  columns: ['doctor_id', 'created_by'],   label: 'визиты' },
   { table: 'visit_services',          columns: ['doctor_id', 'created_by', 'verified_by'], label: 'оказанные услуги' },
   { table: 'invoices',                columns: ['created_by'],                label: 'счета' },
   { table: 'payments',                columns: ['cashier_id'],                label: 'платежи' },
-  { table: 'cash_shifts',             columns: ['cashier_id'],                label: 'кассовые смены' },
+  { table: 'cash_shifts',             columns: ['cashier_id', 'reconciled_by'], label: 'кассовые смены' },   // FIN_SHIFT_V1 — сверил смену (mig 117)
   { table: 'cash_movements',          columns: ['created_by'],                label: 'кассовые операции' },
   { table: 'invoice_audit_log',       columns: ['actor_user_id'],             label: 'журнал счетов' },
   { table: 'patient_activity_log',    columns: ['actor_user_id'],             label: 'журнал действий' },
@@ -472,11 +523,43 @@ const STAFF_HISTORY_REFS = [
   { table: 'consultation_templates',  columns: ['author_id'],                 label: 'шаблоны консультаций' },
   { table: 'crm_requests',            columns: ['assigned_to', 'created_by'], label: 'заявки CRM' },
   { table: 'fx_rates',               columns: ['saved_by'],                  label: 'курсы доллара' },   // FX_RATE_V1
+  // FIN_LEDGER_V1 / PAYROLL_V1 (mig 116) — выплаты, операции и зарплатные месяцы
+  // называют сотрудника; без этих строк удаление упало бы на внешнем ключе (500).
+  { table: 'fin_entries',            columns: ['employee_id', 'created_by', 'voided_by'], label: 'финансовые операции' },
+  { table: 'payroll_months',         columns: ['confirmed_by'],              label: 'подтверждённые месяцы зарплаты' },
+  { table: 'payroll_lines',          columns: ['employee_id'],               label: 'строки зарплаты' },
+  // PAYROLL_LOG_V1 (mig 118) — журнал зарплаты: кто менял и о ком.
+  { table: 'payroll_log',            columns: ['user_id', 'employee_id'],    label: 'журнал зарплаты' },
+  // STAFF_DELETE_FK_V1 — ссылки 1.3.0, которых список не знал: удаление падало на
+  // внешнем ключе (500), хотя проверка говорила «можно удалить».
+  { table: 'referral_sources',          columns: ['medrep_user_id', 'created_by_user_id'], label: 'внешние врачи (направления)' },
+  { table: 'crm_request_services',      columns: ['doctor_id'],                 label: 'услуги в заявках CRM' },
+  { table: 'custdev_calls',             columns: ['called_by'],                 label: 'звонки опросов' },
+  { table: 'telegram_settings',         columns: ['updated_by'],                label: 'настройки Telegram-бота' },
+  { table: 'telegram_links',            columns: ['revoked_by'],                label: 'привязки Telegram' },
+  { table: 'telegram_broadcasts',       columns: ['created_by'],                label: 'рассылки Telegram' },
+  { table: 'telegram_messages',         columns: ['sent_by'],                   label: 'сообщения в чате Telegram' },
+  { table: 'telegram_chat_folders',     columns: ['created_by'],                label: 'папки чатов Telegram' },
+  { table: 'telegram_chat_folder_items', columns: ['added_by'],                 label: 'чаты в папках Telegram' },
+  { table: 'telegram_partner_links',    columns: ['user_id'],                   label: 'привязки в боте партнёров' },
+  { table: 'telegram_deeplinks',        columns: ['created_by'],                label: 'ссылки Telegram' },
+  { table: 'website_doctors',           columns: ['user_id'],                   label: 'врачи на сайте' },
+  { table: 'website_requests',          columns: ['assigned_to', 'doctor_id'],  label: 'заявки с сайта' },
+  { table: 'lab_device_messages',       columns: ['resolved_by'],               label: 'сообщения анализаторов' },
+  { table: 'fund_cases',                columns: ['created_by', 'deleted_by'],  label: 'случаи фондов' },
+  { table: 'fund_case_documents',       columns: ['created_by'],                label: 'документы фондов' },
+  { table: 'fund_case_events',          columns: ['user_id'],                   label: 'история случаев фондов' },
+  { table: 'nav_visibility',            columns: ['updated_by'],                label: 'настройка меню' },
+  { table: 'admission_forms',           columns: ['created_by', 'updated_by'],  label: 'формы госпитализации' },
+  { table: 'baby_hourly_obs',           columns: ['recorded_by'],               label: 'почасовые наблюдения новорождённых' },
+  { table: 'bed_bookings',              columns: ['created_by'],                label: 'брони коек' },
+  { table: 'patient_contracts',         columns: ['created_by'],                label: 'договоры с пациентами' },
+  { table: 'license',                   columns: ['activated_by'],              label: 'активация программы' },
 ];
 
 // Rows that only DESCRIBE the employee — their rates, branches, specialties.
 // Meaningless once the person is gone, so they go in the same transaction.
-const STAFF_CONFIG_REFS = [
+export const STAFF_CONFIG_REFS = [
   { table: 'doctor_rates',               columns: ['doctor_id'] },
   { table: 'doctor_consultation_prices', columns: ['doctor_id'] },
   { table: 'doctor_conditions',          columns: ['doctor_id'] },
@@ -498,9 +581,20 @@ export function staffDeleteGuard(db, user, actor) {
 
   const blocking = [];
   for (const ref of STAFF_HISTORY_REFS) {
-    const where = ref.columns.map((c) => `"${c}" = ?`).join(' OR ');
-    const { n } = db.prepare(`SELECT COUNT(*) AS n FROM "${ref.table}" WHERE ${where}`).get(...ref.columns.map(() => user.id));
+    // FIN_SHIFT_V1 — колонку добавляет более поздняя миграция (cash_shifts.reconciled_by
+    // — 117), а проверку зовут и на базе, доведённой до более ранней (тесты миграций):
+    // колонки ещё нет — по ней никто и не записан.
+    const have = new Set(db.prepare(`PRAGMA table_info("${ref.table}")`).all().map((c) => c.name));
+    const columns = ref.columns.filter((c) => have.has(c));
+    if (!columns.length) continue;
+    const where = columns.map((c) => `"${c}" = ?`).join(' OR ');
+    const { n } = db.prepare(`SELECT COUNT(*) AS n FROM "${ref.table}" WHERE ${where}`).get(...columns.map(() => user.id));
     if (n > 0) blocking.push({ table: ref.table, label: ref.label, count: n });
+  }
+  for (const ref of unlistedUserRefs(db)) {
+    const where = ref.columns.map((c) => `"${c.from}" = ?`).join(' OR ');
+    const { n } = db.prepare(`SELECT COUNT(*) AS n FROM "${ref.table}" WHERE ${where}`).get(...ref.columns.map((c) => user[c.to]));
+    if (n > 0) blocking.push({ table: ref.table, label: `прочие записи (${ref.table})`, count: n });
   }
   if (blocking.length) {
     const detail = blocking.map((b) => `${b.label}: ${b.count}`).join(', ');
@@ -514,6 +608,28 @@ export function staffDeleteGuard(db, user, actor) {
     };
   }
   return { ok: true, blocking: [] };
+}
+
+// STAFF_DELETE_FK_V1 — foreign keys to users that would refuse the DELETE and that
+// neither list names (a table added after this file was last updated). Found from
+// the schema itself, so the check cannot say «можно удалить» while the database
+// says no. CASCADE (sessions) and SET NULL references do not block. Names come from
+// sqlite_master/PRAGMA, never from the request.
+function unlistedUserRefs(db) {
+  const listed = new Set([...STAFF_HISTORY_REFS, ...STAFF_CONFIG_REFS].flatMap((r) => r.columns.map((c) => `${r.table}.${c}`)));
+  const out = [];
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all();
+  for (const { name } of tables) {
+    const columns = [];
+    for (const fk of db.prepare(`PRAGMA foreign_key_list("${name.replace(/"/g, '""')}")`).all()) {
+      if (String(fk.table).toLowerCase() !== 'users') continue;
+      if (fk.on_delete === 'CASCADE' || fk.on_delete === 'SET NULL') continue;
+      if (listed.has(`${name}.${fk.from}`)) continue;
+      columns.push({ from: String(fk.from).replace(/"/g, '""'), to: fk.to || 'id' });
+    }
+    if (columns.length) out.push({ table: name.replace(/"/g, '""'), columns });
+  }
+  return out;
 }
 
 function bad(res, message) {

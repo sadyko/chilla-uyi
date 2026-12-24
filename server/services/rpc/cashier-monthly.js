@@ -1,5 +1,8 @@
 // CASHIER_MONTHLY_V1 — «Касса за месяц»: по строке на день — курс OFB, приход и
 // расход в сумах (из них в долларах), итог в сумах и в долларах по курсу дня.
+// FIN_SHIFT_V1 — спека §9: «Сдано (инкассация, казначейство)» и «Получено на
+// размен» — свои колонки, в расход они не входят; итог = приход − расход −
+// сдано + получено на размен (то, что осталось в ящике).
 //
 // Каждый день считает САМ «Отчёт кассира» (cashierReport за этот один день):
 // поэтому дни месяца складываются ровно в отчёт кассира за месяц и спорить
@@ -70,20 +73,24 @@ export function cashierMonthly(db, args, user) {
   const branch_ids = Array.isArray(a.branch_ids) ? a.branch_ids : [];
 
   const columns = ['Дата', 'Курс', 'Источник курса', 'Приход, сум', 'Приход: из них $',
-    'Расход, сум', 'Расход: из них $', 'Итог, сум', 'Итог в $'];
+    'Расход, сум', 'Расход: из них $', 'Сдано (инкассация, казначейство), сум', 'Сдано: из них $',
+    'Получено на размен, сум', 'Итог, сум', 'Итог в $'];
   let unrated = 0;
   const rows = days.map((d) => {
     const k = cashierReport(db, { from: d, to: d, branch_ids }, user).kpi;
     const rate = rateFor(db, d);
-    // Расход в $ без единого курса в сумах равен 0 — день помечается, чтобы
-    // дыра была видна, а не прочиталась как «ничего не потратили».
-    const noRate = k.expense_usd_unrated > 0;
-    unrated += k.expense_usd_unrated || 0;
+    // Расход (и сдано) в $ без единого курса в сумах равен 0 — день помечается,
+    // чтобы дыра была видна, а не прочиталась как «ничего не потратили».
+    const dayUnrated = (k.expense_usd_unrated || 0) + (k.handover_usd_unrated || 0);
+    const noRate = dayUnrated > 0;
+    unrated += dayUnrated;
     return [
       ru(d),
       rate ? rate.buy : '',
       noRate ? NO_RATE : rate ? (SOURCE_RU[rate.source] || rate.source) : '—',
-      k.income, k.income_usd, k.expense, k.expense_usd, k.net,
+      k.income, k.income_usd, k.expense, k.expense_usd,
+      k.handed_over, k.handed_over_usd, k.change_received,
+      k.net,
       rate ? round2(k.net / rate.buy) : '',
     ];
   });
@@ -94,6 +101,6 @@ export function cashierMonthly(db, args, user) {
   unrated = round2(unrated);
   const sum = (i) => round2(rows.reduce((s, r) => s + (typeof r[i] === 'number' ? r[i] : 0), 0));
   const total = ['Итого', '', unrated > 0 ? `${NO_RATE}: $${unrated}` : '',
-    sum(3), sum(4), sum(5), sum(6), sum(7), sum(8)];
+    sum(3), sum(4), sum(5), sum(6), sum(7), sum(8), sum(9), sum(10), sum(11)];
   return { columns, rows, total, expense_usd_unrated: unrated };
 }

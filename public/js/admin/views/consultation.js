@@ -14,14 +14,14 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, PageHead, toast, clear, avColor, initials, fmtDateTime } from '../ui.js';
-import { scopedDoctorId, selfDoctorId, scopedProviderId } from '../permissions.js';   // ADMIN_DOCTOR_V2 / SERVICE_SCOPE_V1
-import { renderDoctorProfile } from './doctor-profile.js?v=btnright1';
+import { scopedDoctorId, scopedProviderId } from '../permissions.js';   // ADMIN_DOCTOR_V2 / SERVICE_SCOPE_V1
 import { openAdmissionRegistrarModal } from './admission-modal.js?v=aug17e';   // INPATIENT_TAB_V1
 import { currentUser, loadPatientById } from '../data.js';
 // REFERRAL_DEFAULT_REWARD_V1 — расчёт вознаграждения за направление: это
 // деньги, поэтому он живёт в shared/ и покрыт тестами.
 import { commissionFor } from '../../shared/referral-reward.js?v=rr2';
 import { dashPeriodRange, dashPeriodMonths, dashPeriodLabel } from './dash-period.js';   // DASH_PERIOD_V1
+import { salaryCurrency, periodTotal, fixedMonthText, moneyText, usdSalaryTotalText } from './salary-money.js?v=fin2';   // PAYROLL_V1 — оклад в своей валюте
 
 // ---------------------------------------------------------------------------
 // Aurora queue (AURORA_QUEUE_V1) — local RU helpers. These are intentionally
@@ -252,19 +252,16 @@ function paint() {
             topTab('appointments', 'Мои приёмы',  'Activity'),
             topTab('inpatients',   'Стационар',    'Bed'),   // INPATIENT_TAB_V1
             topTab('dashboard',    'Дашборд',      'Dashboard'),
-            topTab('profile',      'Мой профиль',  'User'),
+            // DOCTOR_PROFILE_TAB_V1 — «Мой профиль» (анкета врача для Symptex,
+            // doctor-profile.js) убран: в этой программе нет ни его колонок, ни корзины
+            // фото, ни RPC сохранения — форма открывалась пустой, «Сохранить» отвечал 501.
+            // Врача на сайте клиники ведут в «Веб-сайт → Врачи».
         ),
-        state.tab === 'profile' ? profileView() : state.tab === 'dashboard' ? dashboardView() : state.tab === 'inpatients' ? inpatientsView() : appointmentsView(),
+        state.tab === 'dashboard' ? dashboardView() : state.tab === 'inpatients' ? inpatientsView() : appointmentsView(),
     ));
     // The appointments table body is painted into a slot by id — only meaningful
     // when the appointments tab is the one being shown.
     if (state.tab === 'appointments') paintBody();
-}
-
-function profileView() {
-    const box = h('div');
-    renderDoctorProfile(box, selfDoctorId());   // ADMIN_DOCTOR_V2 — your own profile even as admin
-    return box;
 }
 
 // ---------------------------------------------------------------------------
@@ -1191,7 +1188,7 @@ function periodRange(period) {
 
 async function loadDoctorsForDash() {
     const { data, error } = await supabase.from('users')
-        .select('id, full_name, is_doctor, specialty, role, salary_type, salary_fixed, salary_percent, doctor_category, kpi_links, service_rates, referral_rates, license_expiry_date')
+        .select('id, full_name, is_doctor, specialty, role, salary_type, salary_fixed, salary_currency, salary_percent, doctor_category, kpi_links, service_rates, referral_rates, license_expiry_date')
         .eq('active', true)
         .order('full_name');
     if (error) { console.warn('[dash] doctors load:', error.message); return; }
@@ -1434,11 +1431,13 @@ function computeSalary() {
     const _kpis = new Set(Array.isArray(doc.kpi_links) ? doc.kpi_links : []);
     const _svcKpi = ['consultations', 'services', 'revenue', 'lab_tests', 'surgeries'].some(k => _kpis.has(k));
     const _varOut = (doc.salary_type === 'fix_plus_kpi' && !_svcKpi) ? 0 : variableComponent;
-    let total = 0;
-    if (doc.salary_type === 'fixed')                 total = fixedComponent;
-    else if (doc.salary_type === 'fix_plus_kpi')     total = fixedComponent + _varOut;
-    else                                              total = variableComponent;   // 'percentage' or unset → per-service shares
-    return { fixed: fixedComponent, variable: _varOut, total, kind: doc.salary_type || 'none', revenue };
+    // fixed → оклад; fix_plus_kpi → оклад + _varOut; 'percentage' or unset → per-service shares.
+    // PAYROLL_V1 — оклад в $ с сумовым гонораром не складывается: total — сумовая часть,
+    // оклад печатается отдельно в $ (salary-money.js).
+    const currency = salaryCurrency(doc);
+    const { total, fixed_in_total } = periodTotal({ type: doc.salary_type, fixed: fixedComponent, variable: _varOut,
+        variableAll: variableComponent, currency });
+    return { fixed: fixedComponent, variable: _varOut, total, kind: doc.salary_type || 'none', revenue, currency, fixed_in_total };
 }
 
 function computeReferralRewards() {
@@ -1508,9 +1507,9 @@ function dashboardView() {
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '14px', marginBottom: '16px' } },
             kpiTile({
                 label: 'Salary · ' + periodLabel(),
-                value: salary.total.toLocaleString('ru-RU') + ' UZS',
+                value: salary.currency === 'USD' ? usdSalaryTotalText(salary) : salary.total.toLocaleString('ru-RU') + ' UZS',
                 sub:   salaryKindLabel(salary.kind) + (salary.kind === 'fix_plus_kpi'
-                    ? `  ·  fix ${Math.round(salary.fixed).toLocaleString('ru-RU')} + var ${Math.round(salary.variable).toLocaleString('ru-RU')}`
+                    ? `  ·  fix ${Math.round(salary.fixed).toLocaleString('ru-RU')}${salary.currency === 'USD' ? ' USD' : ''} + var ${Math.round(salary.variable).toLocaleString('ru-RU')}`
                     : ''),
                 icon:  'Wallet', color: 'var(--ok-700)',
                 detailsLabel: 'Salary details',
@@ -1613,7 +1612,7 @@ function salaryConfigCard(salary) {
             h('span', { style: { fontSize: '13px', fontWeight: 700, color: 'var(--ink-900)', textTransform: 'uppercase', letterSpacing: '0.04em' } }, 'Salary setup'),
         ),
         kvRow('Plan',          salaryKindLabel(salary.kind)),
-        kvRow('Fixed amount',  Number(doc.salary_fixed || 0).toLocaleString('ru-RU') + ' UZS / month'),
+        kvRow('Fixed amount',  fixedMonthText(doc)),   // PAYROLL_V1 — в валюте оклада
         // RATES_PCT_ALIAS_V1 — тот же терпимый разбор ключей, что и в
         // serviceRateMap(): в карточке сотрудника ставка лежит как `pct`, и
         // строка, читавшая только value/percentage, показывала «0 service(s)
@@ -1628,7 +1627,7 @@ function salaryConfigCard(salary) {
             h('span', { style: { fontSize: '12.5px', color: 'var(--ink-600)' } }, 'Total this period:'),
             h('span', { class: 'grow' }),
             h('span', { class: 'num', style: { fontSize: '15px', fontWeight: 700, color: 'var(--ok-700)' } },
-                Math.round(salary.total).toLocaleString('ru-RU') + ' UZS'),
+                salary.currency === 'USD' ? usdSalaryTotalText(salary) : Math.round(salary.total).toLocaleString('ru-RU') + ' UZS'),
         ),
     );
 }
@@ -1833,10 +1832,10 @@ function openSalaryDetails() {
             h('div', { style: { padding: '12px 14px', background: 'var(--ink-25)', borderRadius: '10px', border: '1px solid var(--ink-100)' } },
                 h('div', { class: 'row', style: { gap: '12px' } },
                     kvBlock('Plan',     salaryKindLabel(salary.kind)),
-                    kvBlock('Fixed',    Math.round(salary.fixed).toLocaleString('ru-RU') + ' UZS'),
+                    kvBlock('Fixed',    moneyText(salary.fixed, salary.currency)),   // PAYROLL_V1
                     kvBlock('Variable (after-tax × per-service %)',
                             Math.round(salary.variable).toLocaleString('ru-RU') + ' UZS'),
-                    kvBlock('Total',    Math.round(salary.total).toLocaleString('ru-RU') + ' UZS', 'var(--ok-700)'),
+                    kvBlock('Total',    salary.currency === 'USD' ? usdSalaryTotalText(salary) : Math.round(salary.total).toLocaleString('ru-RU') + ' UZS', 'var(--ok-700)'),
                 ),
             ),
             h('div', { class: 'row', style: { gap: '8px' } },

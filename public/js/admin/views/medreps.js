@@ -12,7 +12,7 @@ import { canEdit } from '../permissions.js';
 // MEDREPS_V1 — «Список источников» и «Категории источников» переехали сюда
 // из «Настроек». Тот же редактор (и ?v= тот же, что у admin.js — иначе браузер
 // загрузил бы вторую копию модуля).
-import { renderLookupSection } from './settings-hub.js?v=fx1';
+import { renderLookupSection } from './settings-hub.js?v=fin2';
 // MEDREPS_ACTIVITY_V1 / TELEGRAM_PARTNER_BOT_V1 — две вкладки в своих файлах.
 import { renderDoctorActivity, detailBtn, printBtn } from './medrep-activity.js?v=mrep10';
 import { renderPartnerBot } from './partner-bot-settings.js?v=mrep4';

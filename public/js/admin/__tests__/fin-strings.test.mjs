@@ -165,7 +165,7 @@ globalThis.fetch = async (url, opts = {}) => {
 
 const { setLang } = await import('../i18n.js');
 const { renderFxPanel, openFxWindow } = await import('../views/fx-window.js?v=fxw1');
-const { renderFinance } = await import('../views/finance.js?v=fin1');
+const { renderFinance } = await import('../views/finance.js?v=fin2');
 const desk = await import('../views/cashier-desk.js');
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children || []) all(c, out); return out; };
@@ -313,6 +313,8 @@ test('en: раздел «Финансы» — заголовок и вкладк
   replies.fx_rates_month = DEC;
   const root = mkEl('div');
   await renderFinance(root);
+  // FIN_LEDGER_V1 — раздел открывается на «Операциях»; здесь проверяется «Курс доллара».
+  fire(all(root).find((n) => n.attrs && n.attrs['data-tab'] === 'fx'), 'click'); await tick();
   assert.deepEqual(russianLeft(root), []);
   assert.equal(flat(textOf(all(root).find((n) => n.tagName === 'H1'))), 'Finance');
   assert.equal(flat(textOf(all(root).find((n) => n.attrs && n.attrs['data-tab'] === 'fx'))), 'Dollar rate');

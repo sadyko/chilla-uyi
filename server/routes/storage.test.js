@@ -8,7 +8,11 @@ import { storageRoutes } from './storage.js';
 
 function start(storageDir) {
   const app = express();
-  app.use('/api/storage', storageRoutes(storageDir));   // mounted without auth for the unit test
+  // Mounted without the session layer for the unit test. STORAGE_ROLES_V1 — the
+  // route now checks the caller's role per bucket (storage-roles.test.js), so the
+  // request carries an admin, who may write anywhere these tests write.
+  app.use((req, _res, next) => { req.user = { id: 1, role: 'admin', extra_roles: [] }; next(); });
+  app.use('/api/storage', storageRoutes(storageDir));
   return new Promise((resolve) => {
     const srv = app.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
   });

@@ -18,7 +18,7 @@ test('«Финансы» — в разделе «Аналитика», сраз�
 });
 
 test('маршрут «finance» рисует renderFinance и переживает перезагрузку', () => {
-  assert.match(admin, /import \{ renderFinance \}\s+from '\.\/admin\/views\/finance\.js\?v=fin1';/);
+  assert.match(admin, /import \{ renderFinance \}\s+from '\.\/admin\/views\/finance\.js\?v=fin2';/);
   assert.match(admin, /case 'finance':\s+return void await renderFinance\(viewRoot, ctx\);/);
   assert.match(admin, /finance:\s+\['Insights', 'Финансы'\]/, 'CRUMBS: сохранённый маршрут признаётся');
 });

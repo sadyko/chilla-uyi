@@ -31,6 +31,7 @@ import { performersByItem, ticketByItemFrom, groupItemsByTicket, groupTotal, tic
 import { clampWalletAmount, walletCap } from '../../shared/payment-methods.js?v=wc1';
 import { parseRate, parseUsd, usdValue, payPlan, formatUsd, formatRate, usdPaymentsNote } from '../../shared/fx.js?v=fx1';   // USD_PAY_V1
 import { openFxWindow } from './fx-window.js?v=fxw1';   // FX_DESK_V1 — тот же адрес, что у «Финансы»: один модуль, не два
+import { searchTokens, searchOrTerms } from '../patient-search.js?v=ps3';   // CASH_DEPOSIT_V1 — тот же поиск пациента, что у списка пациентов
 
 const METHOD_RU = { cash: 'Наличные', card: 'Карта', transfer: 'Перевод', acquiring: 'Эквайринг', usd: 'Доллары' };   // USD_PAY_V1
 // DEPOSIT_METHOD_BY_CASHIER_V1 — у ДЕПОЗИТА три способа, а не четыре: их берут
@@ -144,15 +145,27 @@ async function printFiscalCheck(inv, paidAmt, method, payNote = '') {
     } catch (e) { console.warn('[cashier] check print:', e && e.message); }
 }
 
-// Reasons for cash-drawer movements (reference «Касса», same list as production).
+// FIN_SHIFT_V1 — «Статья» движения кассы — статья «Финансов» (till_categories:
+// активные, отмеченные для «Внести» / «Изъять»). Список грузится, когда кассир
+// открывает кассу; окно берёт то, что уже пришло. Пока не пришло — прежние
+// тексты: сервер сам найдёт статью по тексту (till-map). «Зарплата / аванс»
+// убрана: зарплату и аванс выдают в «Финансах», не из кассы.
 const CASH_IN_ARTICLES = [
     'Возврат подотчётных средств', 'Спонсорская помощь', 'Продажа ТМЦ / имущества',
     'Аренда помещений', 'Поступление от партнёра', 'Прочее',
 ];
 const CASH_OUT_ARTICLES = [
-    'Хозяйственные расходы', 'Закуп медикаментов', 'Зарплата / аванс', 'Коммунальные платежи',
+    'Хозяйственные расходы', 'Закуп медикаментов', 'Коммунальные платежи',
     'Аренда', 'Транспорт', 'Канцелярия', 'Инкассация', 'Трансфер в казначейство', 'Прочее',
 ];
+let tillCats = null;   // { in: [{id, name, internal}], out: [...] } | null
+function loadTillCategories() {
+    return Promise.resolve(supabase.rpc('till_categories', {})).then(({ data, error } = {}) => {
+        if (!error && data && Array.isArray(data.in) && Array.isArray(data.out)) tillCats = data;
+        return tillCats;
+    }).catch(() => tillCats);
+}
+export const __test_tillCategories = { load: loadTillCategories, set: (v) => { tillCats = v; } };
 
 
 // MONEY_INPUT_V2 — moneyfy/moneyVal переехали в shared/money-field.js: та же
@@ -200,6 +213,9 @@ function fmtPrice(n) {
     return sign + String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }
 const hhmm = (d) => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+// CASH_DEPOSIT_V1 — {n, uzs, usd} депозитов без пациента из ответа сервера; сервер
+// предыдущей версии их не присылает — тогда нули, и экран считает как раньше.
+const depositsOf = (x) => ({ n: Number(x && x.n) || 0, uzs: Number(x && x.uzs) || 0, usd: Number(x && x.usd) || 0 });
 // «16 июл. 18:45» — the shift banner
 function fmtRuShort(iso) {
     const d = new Date(iso);
@@ -231,6 +247,7 @@ const state = {
     rows:   [],
     counts: null,
     deposits: [],   // DEPOSIT_V1 — ждущие приёма предоплаты
+    unassigned: [],   // CASH_DEPOSIT_V1 — депозиты без пациента, ещё не прикреплённые (все смены)
     // CASHIER_DAY_VIEW_V1 — какой день показан. null = сегодня, обычная касса.
     day: null,
     historical: false,
@@ -259,6 +276,7 @@ export async function renderCashier(container) {
 
 async function paint(root) {
     clear(root);
+    loadTillCategories();   // FIN_SHIFT_V1 — статьи для «Внести / Изъять», не ждём
 
     let summary;
     try {
@@ -431,7 +449,12 @@ async function showDay(root, day) {
 // ---- KPI tiles ----------------------------------------------------------------
 function kpiTiles(summary) {
     const { shift, totals } = summary;
-    const cashIn = (totals.cash || 0) + (summary.cash_in || 0);
+    // CASH_DEPOSIT_V1 — прикрепление депозита без пациента: оплата счёта DEP-… в
+    // «наличных» и изъятие той же суммы. Новых денег нет — ни в приходе, ни в расходе
+    // его не показываем (остаток считает сервер, он от этого не меняется).
+    const du = depositsOf(summary.deposits_unassigned);
+    const da = depositsOf(summary.deposits_attached);
+    const cashIn = (totals.cash || 0) + (summary.cash_in || 0) - da.uzs;
 
     const tile = (icon, iconColor, tint, label, value, sub, unit = 'UZS') => h('div', {
         style: {
@@ -462,11 +485,12 @@ function kpiTiles(summary) {
     },
         tile('Doc',      'var(--ink-600)',  '',        'Старт смены',      fmtPrice(shift.opening_float)),
         tile('Check',    'var(--ok-600, #16a34a)',  'var(--ok-50, #ecfdf5)',  'Оплачено счетов',  fmtPrice(totals.total), totals.count + ' платеж.'),
-        tile('Plus',     'var(--ok-600, #16a34a)',  'var(--ok-50, #ecfdf5)',  'Приход наличных',  fmtPrice(cashIn)),
+        tile('Plus',     'var(--ok-600, #16a34a)',  'var(--ok-50, #ecfdf5)',  'Приход наличных',  fmtPrice(cashIn),
+            du.uzs > 0 ? fmt('в т. ч. депозиты без пациента {n}', { n: fmtPrice(du.uzs) }) : null),
         tile('ID',       '#4f46e5',         '#eef2ff', 'Оплата картой',    fmtPrice(totals.card)),
         tile('Activity', '#2563eb',         '#eff6ff', 'Эквайринг',        fmtPrice(totals.acquiring || 0)),
         // USD_PAY_V1 — сдача сумами с долларов уходит из ящика, но не «расход»: строкой, чтобы плитки сходились
-        tile('ArrowUp',  '#dc2626',         '#fef2f2', 'Расход наличных',  fmtPrice(summary.cash_out), summary.change_uzs > 0 ? fmt('+ сдача с долларов {n}', { n: fmtPrice(summary.change_uzs) }) : null),
+        tile('ArrowUp',  '#dc2626',         '#fef2f2', 'Расход наличных',  fmtPrice((summary.cash_out || 0) - da.uzs), summary.change_uzs > 0 ? fmt('+ сдача с долларов {n}', { n: fmtPrice(summary.change_uzs) }) : null),
         tile('Wallet',   '#2563eb',         '#eff6ff', 'Остаток наличных', fmtPrice(summary.expected_drawer)),
         tile('Coins',    '#047857',         'var(--ok-50, #ecfdf5)', 'Доллары в кассе', formatUsd(summary.expected_usd || 0), null, ''),   // USD_PAY_V1
     );
@@ -489,7 +513,27 @@ function moveModal(root, kind) {
         }
     });
     const amtInp = moneyfy(rawInp);
-    const artSel = h('select', null, ...(isIn ? CASH_IN_ARTICLES : CASH_OUT_ARTICLES).map(a => h('option', { value: a }, a)));
+    // FIN_SHIFT_V1 — статьи «Финансов» (category_id) или, пока их нет, прежние тексты.
+    const artSel = h('select');
+    let byId = null;   // Map id → имя, когда в списке статьи
+    const fillArticles = (list) => {
+        clear(artSel);
+        if (list) {
+            byId = new Map(list.map((c) => [String(c.id), c.name]));
+            if (!list.length) artSel.appendChild(h('option', { value: '' }, 'Нет статей — их включают в «Финансы → Статьи»'));
+            for (const c of list) artSel.appendChild(h('option', { value: String(c.id) }, c.name));
+            artSel.value = list.length ? String(list[0].id) : '';
+        } else {
+            byId = null;
+            const texts = isIn ? CASH_IN_ARTICLES : CASH_OUT_ARTICLES;
+            for (const a of texts) artSel.appendChild(h('option', { value: a }, a));
+            artSel.value = texts[0];
+        }
+    };
+    let touched = false;
+    artSel.addEventListener('change', () => { touched = true; });
+    fillArticles(tillCats ? tillCats[kind] : null);
+    if (!tillCats) loadTillCategories().then((c) => { if (c && !touched) fillArticles(c[kind]); });
     const noteInp = h('input', { type: 'text', placeholder: 'Комментарий (необязательно)' });
     // Подпись — в своём <span>: label.children[0] в браузере — уже звёздочка «*»
     // (текстовые узлы в children не входят), и «$» переписывал бы её.
@@ -507,24 +551,204 @@ function moveModal(root, kind) {
         },
     }, l)]);
     curBtns.forEach(([v, b]) => paintCur(b, v === currency));
+
+    // CASH_DEPOSIT_V1 — «Внести» сначала спрашивает, что это за деньги:
+    //   «Прочий приход» — как было: статья и cash_move;
+    //   «Депозит пациента» — без статьи; пациент необязателен (cash_deposit). Выбран —
+    //   депозит ложится на его баланс счётом DEP-… и оплатой в этой смене; не выбран —
+    //   внесение «Депозит без пациента», его прикрепляют к пациенту потом.
+    // Вид по умолчанию — «Прочий приход»: окно открывается тем же, что знает кассир.
+    // Поле поиска пациента стоит ПОСЛЕ суммы: первое поле окна — по-прежнему сумма.
+    let mode = 'other';
+    const artField = field('Статья', artSel);
+    let picker = null, patientField = null, depHint = null, modeRow = null;
+    if (isIn) {
+        depHint = h('div', { class: 'muted', style: { fontSize: '12px', margin: '-4px 0 10px', display: 'none' } });
+        const paintHint = () => {
+            depHint.textContent = tr(picker.get()
+                ? 'Деньги лягут на депозит пациента: счёт и оплата появятся в «Приёме оплат».'
+                : 'Без пациента деньги лягут в кассу как «Депозит без пациента» — прикрепить к пациенту можно позже.');
+        };
+        picker = patientPicker(paintHint);
+        patientField = field('Пациент (необязательно)', picker.el);
+        patientField.style.display = 'none';
+        paintHint();
+        const modeBtns = [['other', 'Прочий приход'], ['deposit', 'Депозит пациента']].map(([v, l]) => [v, h('button', {
+            type: 'button',
+            style: { flex: '1', cursor: 'pointer', fontFamily: 'inherit', fontWeight: '700', fontSize: '12.5px', padding: '9px 4px', borderRadius: '9px' },
+            onclick: () => {
+                mode = v;
+                modeBtns.forEach(([vv, bb]) => paintCur(bb, vv === mode));
+                const dep = mode === 'deposit';
+                artField.style.display = dep ? 'none' : '';
+                patientField.style.display = dep ? '' : 'none';
+                depHint.style.display = dep ? '' : 'none';
+            },
+        }, l)]);
+        modeBtns.forEach(([v, b]) => paintCur(b, v === mode));
+        modeRow = h('div', { style: { display: 'flex', gap: '6px', marginBottom: '12px' } }, ...modeBtns.map(([, b]) => b));
+    }
+
     modal(isIn ? 'Внести наличные' : 'Изъять наличные', isIn ? 'Plus' : 'ArrowUp',
         [
+            modeRow,
             field('Валюта', h('div', { style: { display: 'flex', gap: '6px' } }, ...curBtns.map(([, b]) => b))),
             amtField,
-            field('Статья', artSel),
+            artField,
+            patientField,
+            depHint,
             field('Примечание', noteInp),
         ],
         isIn ? 'Внести' : 'Изъять',
         async () => {
             const v = moneyVal(amtInp);
-            if (!Number.isFinite(v) || v <= 0) { toast('Укажите сумму больше нуля.', 'fail'); return false; }
+            if (!Number.isFinite(v) || v <= 0) { toast(tr('Укажите сумму больше нуля.'), 'fail'); return false; }
             if (currency === 'USD' && !Number.isInteger(v)) { toast(tr('Доллары — целым числом.'), 'fail'); return false; }
-            const { error } = await supabase.rpc('cash_move', { kind, amount: v, currency, article: artSel.value, note: noteInp.value || '' });
-            if (error) { toast((error.message) || 'Не удалось выполнить операцию.', 'fail'); return false; }
+            if (mode === 'deposit') {
+                const patient = picker.get();
+                const dargs = { amount: v, currency, note: noteInp.value || '' };
+                if (patient) dargs.patient_id = patient.id;
+                const { data, error } = await supabase.rpc('cash_deposit', dargs);
+                if (error) { toast(tr(error.message || 'Не удалось выполнить операцию.'), 'fail'); return false; }
+                toast(patient
+                    ? fmt('Депозит {no} — на балансе пациента', { no: (data && data.deposit && data.deposit.deposit_number) || '' })
+                    : tr('Депозит без пациента внесён в кассу'), 'ok');
+                await paint(root);
+                return true;
+            }
+            const args = { kind, amount: v, currency, note: noteInp.value || '' };
+            if (byId) {
+                if (!byId.has(String(artSel.value))) { toast(tr('Выберите статью из списка.'), 'fail'); return false; }
+                args.category_id = Number(artSel.value);
+                args.article = byId.get(String(artSel.value));
+            } else {
+                args.article = artSel.value;
+            }
+            const { error } = await supabase.rpc('cash_move', args);
+            if (error) { toast(tr(error.message || 'Не удалось выполнить операцию.'), 'fail'); return false; }   // FIN_SHIFT_V1 — отказы статьи переведены
             toast(tr(currency === 'USD' ? (isIn ? 'Доллары внесены' : 'Доллары изъяты') : (isIn ? 'Наличные внесены' : 'Наличные изъяты')), 'ok');
             await paint(root);
             return true;
         });
+}
+
+// ---- CASH_DEPOSIT_V1 — пациент для депозита, депозиты без пациента ---------------
+// Поиск — то же правило слов, что у списка пациентов и окна госпитализации
+// (patient-search.js): «Тес Дем» находит «Тестов Демобек», по MRN и по телефону.
+function findPatients(q) {
+    let sel = supabase.from('patients').select('id, mrn, full_name, phone');
+    for (const token of searchTokens(q)) sel = sel.or(searchOrTerms(token).join(','));
+    return sel.order('id', { ascending: false }).limit(8);
+}
+
+// Поле «Пациент»: поиск → список найденных → выбранный с «Убрать». onChange(p | null).
+function patientPicker(onChange) {
+    let chosen = null;
+    let seq = 0;   // ответ поиска, пришедший после выбора или нового набора, не рисуется
+    // Поле поиска: ui.js сам ждёт паузу в наборе (SEARCH_DEBOUNCE_V1).
+    const inp = h('input', { type: 'text', placeholder: 'Поиск пациента по имени, MRN, телефону…', style: { width: '100%' } });
+    const found = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' } });
+    const chosenEl = h('div', { style: {
+        display: 'none', alignItems: 'center', gap: '8px', padding: '8px 10px', borderRadius: '9px',
+        border: '1px solid var(--primary-200, #b9dcd5)', background: 'var(--primary-50, #f2faf8)',
+    } });
+    const set = (p) => {
+        chosen = p || null;
+        seq += 1;
+        clear(found);
+        clear(chosenEl);
+        inp.style.display = chosen ? 'none' : '';
+        chosenEl.style.display = chosen ? 'flex' : 'none';
+        if (chosen) {
+            chosenEl.appendChild(h('span', { style: { flex: '1', minWidth: 0, fontWeight: 700 } }, chosen.full_name || '—'));
+            if (chosen.mrn) chosenEl.appendChild(h('span', { class: 'muted' }, chosen.mrn));
+            chosenEl.appendChild(h('button', { class: 'btn btn-sm', type: 'button', onclick: () => set(null) }, 'Убрать'));
+        } else {
+            inp.value = '';
+        }
+        if (onChange) onChange(chosen);
+    };
+    inp.addEventListener('input', async () => {
+        const q = String(inp.value || '').trim();
+        const my = ++seq;
+        if (q.length < 2) { clear(found); return; }
+        const { data, error } = await findPatients(q);
+        if (my !== seq) return;
+        clear(found);
+        const rows = (!error && data) || [];
+        if (!rows.length) {
+            found.appendChild(h('div', { class: 'muted', style: { fontSize: '12px' } }, 'Ничего не найдено.'));
+            return;
+        }
+        for (const p of rows) {
+            found.appendChild(h('button', {
+                type: 'button', class: 'btn btn-sm',
+                style: { justifyContent: 'flex-start', textAlign: 'left', gap: '8px' },
+                onclick: () => set(p),
+            }, h('strong', null, p.full_name || '—'), h('span', { class: 'muted' }, [p.mrn, p.phone].filter(Boolean).join(' · '))));
+        }
+    });
+    return { el: h('div', null, inp, chosenEl, found), get: () => chosen, set };
+}
+
+const moneyOf = (m) => (m.currency === 'USD' ? formatUsd(m.amount) : fmtPrice(m.amount) + ' сум');
+
+// «Депозиты без пациента»: не прикреплённые внесения всех смен, свежие сверху.
+// Прикрепить — деньги ложатся на баланс пациента оплатой в смене того, кто
+// прикрепил, а ящик этой смены не меняется: их внесли раньше.
+function paintUnassigned(el, root) {
+    const rows = state.unassigned || [];
+    el.appendChild(h('div', { class: 'muted', style: { fontSize: '12px', margin: '0 0 10px' } },
+        'Деньги без пациента лежат в кассе. Прикрепите их к пациенту — они лягут на его депозит.'));
+    if (!rows.length) {
+        el.appendChild(h('div', { class: 'empty' }, 'Депозитов без пациента нет.'));
+        return;
+    }
+    const tbody = h('tbody');
+    for (const m of rows) {
+        tbody.appendChild(h('tr', null,
+            h('td', { class: 'muted' }, fmtRuNumeric(m.created_at)),
+            h('td', { class: 'num', style: { fontWeight: 700, textAlign: 'right' } }, moneyOf(m)),
+            h('td', null, m.currency === 'USD' ? '$' : 'сум'),
+            h('td', { class: 'muted' }, m.author || '—'),
+            h('td', null, m.note || '—'),
+            h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
+                h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => attachDepositModal(m, root) }, 'Прикрепить к пациенту')),
+        ));
+    }
+    el.appendChild(h('div', { style: { overflowX: 'auto' } },
+        h('table', { class: 'tbl' },
+            h('thead', null, h('tr', null,
+                h('th', null, 'Дата'), h('th', { style: { textAlign: 'right' } }, 'Сумма'), h('th', null, 'Валюта'),
+                h('th', null, 'Принял'), h('th', null, 'Примечание'), h('th', null, ''),
+            )),
+            tbody)));
+}
+
+function attachDepositModal(m, root) {
+    const picker = patientPicker();
+    const head = h('div', { style: { border: '1px solid var(--ink-100)', borderRadius: '12px', padding: '11px 13px', marginBottom: '12px' } },
+        h('div', { style: { fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', color: 'var(--ink-500)', textTransform: 'uppercase', marginBottom: '6px' } },
+            'Депозит без пациента'),
+        h('div', { style: { display: 'flex', gap: '10px', alignItems: 'baseline', fontWeight: 800, fontSize: '15px' } },
+            h('span', { style: { flex: 1 } }, fmtRuNumeric(m.created_at)), h('span', { class: 'num' }, moneyOf(m))),
+        [m.author, m.note].filter(Boolean).length
+            ? h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '6px' } }, [m.author, m.note].filter(Boolean).join(' · '))
+            : null);
+    modal('Прикрепить депозит к пациенту', 'Wallet',
+        [head, field('Пациент', picker.el, { required: true }),
+            h('div', { class: 'muted', style: { fontSize: '12px' } },
+                'Деньги уже в кассе: на депозит пациента они лягут оплатой в вашей смене, а остаток кассы не изменится.')],
+        'Прикрепить',
+        async () => {
+            const patient = picker.get();
+            if (!patient) { toast(tr('Выберите пациента.'), 'fail'); return false; }
+            const { data, error } = await supabase.rpc('cash_deposit_attach', { movement_id: m.id, patient_id: patient.id });
+            if (error) { toast(tr(error.message || 'Не удалось выполнить операцию.'), 'fail'); return false; }
+            toast(fmt('Депозит {no} прикреплён к пациенту', { no: (data && data.deposit && data.deposit.deposit_number) || '' }), 'ok');
+            await paint(root);
+            return true;
+        }, 460);
 }
 
 // ---- X-отчёт / История / печать ------------------------------------------------
@@ -533,6 +757,25 @@ async function loadShiftReport() {
     if (error) { toast(error.message || 'Не удалось получить отчёт.', 'fail'); return null; }
     return data;
 }
+
+// CASH_DEPOSIT_V1 — строки X-отчёта про внесения и изъятия. Депозит без пациента —
+// своей строкой (сколько и на какую сумму, сумы и $), прикрепление к пациенту — тоже:
+// его оплата уже в «Наличных», и в «Изъятиях» оно читалось бы расходом. Тождество
+// остаётся: старт + наличные − сдача + внесения + депозиты без пациента − изъятия −
+// прикреплённые = остаток наличных.
+function depositLines(r) {
+    const du = depositsOf(r.deposits_unassigned);
+    const da = depositsOf(r.deposits_attached);
+    const both = (g) => fmtPrice(g.uzs) + (g.usd ? ' · ' + formatUsd(g.usd) : '');
+    return [
+        ['Внесения', fmtPrice((r.cash_in || 0) - du.uzs)],
+        [fmt('Депозиты без пациента ({n})', { n: du.n }), both(du)],
+        ['Изъятия', fmtPrice((r.cash_out || 0) - da.uzs)],
+        ...(da.n ? [[fmt('Депозиты прикреплены к пациентам ({n})', { n: da.n }), both(da)]] : []),
+    ];
+}
+const usdMoves = (r) => formatUsd((r.usd_out || 0) - depositsOf(r.deposits_attached).usd)
+    + ' / ' + formatUsd((r.usd_in || 0) - depositsOf(r.deposits_unassigned).usd);
 
 function xReportModal() {
     loadShiftReport().then((r) => {
@@ -552,13 +795,13 @@ function xReportModal() {
                 line('Эквайринг', fmtPrice(r.totals.acquiring)),
                 line('Доллары (в сумах)', fmtPrice(r.totals.usd || 0)),   // USD_PAY_V1
                 line(`Всего оплат (${r.totals.count} платеж.)`, fmtPrice(r.totals.total)),
-                line('Внесения', fmtPrice(r.cash_in)),
-                line('Изъятия', fmtPrice(r.cash_out)),
+                // CASH_DEPOSIT_V1 — депозиты без пациента и их прикрепление — своими строками
+                ...depositLines(r).map(([l, v]) => line(l, v)),
                 line('Остаток наличных', fmtPrice(r.expected_drawer), true),
                 // USD_PAY_V1 — доллары в ящике считаются отдельно от сумов
                 line('Долларов получено', formatUsd(r.usd_received || 0)),
                 line('Сдача сумами с долларов', fmtPrice(r.change_uzs || 0)),
-                line('Долларов изъято / внесено', formatUsd(r.usd_out || 0) + ' / ' + formatUsd(r.usd_in || 0)),
+                line('Долларов изъято / внесено', usdMoves(r)),
                 line('Долларов в кассе', formatUsd(r.expected_usd || 0), true),
             ],
             'Печать',
@@ -719,12 +962,11 @@ function printReportDoc(r, withPayments) {
         ${row('Эквайринг', fmtPrice(r.totals.acquiring))}
         ${row('Доллары (в сумах)', fmtPrice(r.totals.usd || 0))}
         ${row(`Всего оплат (${r.totals.count} платеж.)`, fmtPrice(r.totals.total))}
-        ${row('Внесения', fmtPrice(r.cash_in))}
-        ${row('Изъятия', fmtPrice(r.cash_out))}
+        ${depositLines(r).map(([l, v]) => row(l, v)).join('')}
         ${row('Сдача сумами с долларов', fmtPrice(r.change_uzs || 0))}
         ${row('Остаток наличных', fmtPrice(r.expected_drawer), true)}
         ${row('Долларов получено', formatUsd(r.usd_received || 0))}
-        ${row('Долларов изъято / внесено', formatUsd(r.usd_out || 0) + ' / ' + formatUsd(r.usd_in || 0))}
+        ${row('Долларов изъято / внесено', usdMoves(r))}
         ${row('Долларов в кассе', formatUsd(r.expected_usd || 0), true)}
       </table>`;
     if (withPayments) {
@@ -848,6 +1090,11 @@ async function loadInvoices() {
         const dep = await supabase.rpc('list_deposits', { status: 'all' });
         state.deposits = (dep && dep.data && dep.data.rows) || [];
     } catch (e) { state.deposits = []; }
+    // CASH_DEPOSIT_V1 — депозиты без пациента: тоже отдельно, сбой не прячет счета.
+    try {
+        const un = await supabase.rpc('cash_deposits_unassigned', {});
+        state.unassigned = (un && un.data && un.data.rows) || [];
+    } catch (e) { state.unassigned = []; }
 }
 
 // CASHIER_ROW_FIT_V1 — invoice statuses in this screen's own language.
@@ -880,7 +1127,19 @@ const CHIPS = [
     // DEPOSIT_V1 — предоплаты стоят рядом со счетами: касса принимает и то и
     // другое, и разводить их по разным экранам значит прятать половину работы.
     { key: 'deposits',  label: 'ДЕПОЗИТЫ',   icon: 'Wallet',   color: 'var(--primary-700, #355c7d)' },
+    // CASH_DEPOSIT_V1 — деньги, внесённые без пациента: ждут, к кому их прикрепят.
+    { key: 'unassigned', label: 'БЕЗ ПАЦИЕНТА', icon: 'User',   color: '#b45309' },
 ];
+
+// CASH_DEPOSIT_V1 — чип «Без пациента»: сколько и на какую сумму, сумы и доллары.
+function unassignedAgg(rows) {
+    let uzs = 0, usd = 0;
+    for (const m of rows || []) {
+        if (m.currency === 'USD') usd += Number(m.amount) || 0;
+        else uzs += Number(m.amount) || 0;
+    }
+    return { n: (rows || []).length, sum: uzs, note: fmtPrice(uzs) + ' UZS' + (usd ? ' · ' + formatUsd(usd) : '') };
+}
 
 function paintChips(el, onChange) {
     clear(el);
@@ -893,12 +1152,14 @@ function paintChips(el, onChange) {
     },
         // CASHIER_DAY_VIEW_V1 — «Депозиты» показывают ждущие приёма предоплаты
         // на СЕЙЧАС, а не за выбранный день. В архиве такой чип соврал бы.
-        ...CHIPS.filter((chip) => !(state.day && chip.key === 'deposits')).map((chip) => {
+        // CASH_DEPOSIT_V1 — «Без пациента» тоже про сейчас, а не про выбранный день.
+        ...CHIPS.filter((chip) => !(state.day && (chip.key === 'deposits' || chip.key === 'unassigned'))).map((chip) => {
             // DEPOSIT_VISIBLE_V1 — правило чипа и его обоснование: deposit-chip.js.
             const dep = chip.key === 'deposits' ? depositChipAgg(state.deposits) : null;
+            const un = chip.key === 'unassigned' ? unassignedAgg(state.unassigned) : null;
             const agg = dep
                 ? { n: dep.n, sum: dep.sum, note: CHIP_NOTE[dep.kind] + ' · ' + fmtPrice(dep.sum) + ' UZS' }
-                : (c[chip.key] || { n: 0, sum: 0 });
+                : un || (c[chip.key] || { n: 0, sum: 0 });
             const active = state.filter === chip.key;
             return h('button', {
                 type: 'button',
@@ -1062,6 +1323,7 @@ function paintSearch(el, onChange) {
 function paintTable(el, root) {
     clear(el);
     if (state.filter === 'deposits') { paintDeposits(el, root); return; }
+    if (state.filter === 'unassigned') { paintUnassigned(el, root); return; }   // CASH_DEPOSIT_V1
     const rows = filteredRows();
     if (!rows.length) {
         el.appendChild(h('div', { class: 'empty' }, state.day
@@ -2302,3 +2564,4 @@ export const __test_moveModal = moveModal;
 export const __test_xReportModal = xReportModal;
 export const __test_printReportDoc = printReportDoc;
 export const __test_reprintCheck = (inv) => reprintCheck(inv);
+export const __test_paintUnassigned = paintUnassigned;   // CASH_DEPOSIT_V1

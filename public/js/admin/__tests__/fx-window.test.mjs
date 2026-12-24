@@ -272,15 +272,20 @@ test('openFxWindow: окно поверх экрана с заголовком �
 
 
 // ---- FIN_ROLE_V1 — раздел «Финансы»: та же панель вкладкой ----------------------
-const { renderFinance } = await import('../views/finance.js?v=fin1');
+const { renderFinance } = await import('../views/finance.js?v=fin2');
 
+// FIN_LEDGER_V1 — раздел открывается на «Операциях»; «Курс доллара» — своей вкладкой.
 test('«Финансы»: заголовок и вкладка «Курс доллара» с той же панелью', async () => {
     asUser('finance');
     calls.length = 0;
     const root = mkEl('div');
     await renderFinance(root);
     assert.equal(flat(textOf(all(root).find((n) => n.tagName === 'H1'))), 'Финансы');
-    const tab = all(root).find((n) => n.tagName === 'BUTTON' && n.attrs['data-tab'] === 'fx');
+    const tabBtn = (id) => all(root).find((n) => n.tagName === 'BUTTON' && n.attrs['data-tab'] === id);
+    assert.ok(String(tabBtn('ops').className).includes('active'), 'открыт на «Операциях»');
+    calls.length = 0;
+    fire(tabBtn('fx'), 'click'); await tick();
+    const tab = tabBtn('fx');
     assert.equal(flat(textOf(tab)), 'Курс доллара');
     assert.ok(String(tab.className).includes('active'));
     assert.deepEqual(calls[0], ['fx_rates_month', {}]);

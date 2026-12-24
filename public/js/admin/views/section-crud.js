@@ -6,7 +6,7 @@
 import { supabase } from '../../supabase.js';
 import { SECTIONS, FK_LABEL_COLUMN, FK_EXTRA_COLUMNS } from '../sections.js?v=rolecmp1';
 import { permissionGroups, allPermissionKeys, canEdit, canDelete, PATIENT_TABS } from '../permissions.js';
-import { hashPassword } from '../auth.js?v=admdoc3';
+import { hashPassword } from '../auth.js?v=fin2';
 import { BRANCH_BUCKET, uploadFile, signedUrl, removeFile } from '../storage.js?v=aurora20b';
 import { h, Icon, Tag, PageHead, toast, clear } from '../ui.js';
 import { tr } from '../i18n.js';
@@ -21,7 +21,7 @@ import {
     downloadSectionSample,
     exportRowsToExcel,
 } from './section-import-export.js?v=aug17e';
-import { openEmployeeEditor } from './employee-editor.js?v=website3';
+import { openEmployeeEditor } from './employee-editor.js?v=fin2';
 import { renderItemsLedger } from './items-ledger.js?v=ledger3';   // ITEMS_LEDGER_V1
 import { phoneInput, isCodeOnly } from '../phone-input.js?v=ph1';
 

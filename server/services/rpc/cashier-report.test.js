@@ -147,12 +147,13 @@ test('строка поступления несёт услугу, врача, �
 
 // USD_PAY_V1 — доллары в отчёте кассира.
 test('доллары: колонки «$» и «Курс», плитки в т.ч. $', () => {
+  // Spec §9 (FIN_SHIFT_V1) changed this: «Инкассация» is no longer an expense (it is «Сдано»), so the sample $ expense is «Закупка».
   const db = seed();
   const inv = invoiceWith(db, { amount: 1100000, method: 'usd' });
   db.prepare('UPDATE payments SET usd_amount = 100, fx_rate = 12000, change_uzs = 100000 WHERE invoice_id = ?').run(inv);
   invoiceWith(db, { amount: 50000, method: 'cash' });
   const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
-  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 50, 'Инкассация', 'USD')").run(sh);
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 50, 'Закупка', 'USD')").run(sh);
   db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2000-01-01', 12000, 'ofb')").run();
   const r = cashierReport(db, RANGE, null);
   const c = r.income.columns;
@@ -174,9 +175,10 @@ test('доллары: колонки «$» и «Курс», плитки в т.�
 });
 
 test('долларовый расход без курса — 0 сумов и «нет курса»', () => {
+  // Spec §9 (FIN_SHIFT_V1) changed this: «Инкассация» is no longer an expense (it is «Сдано»), so the sample $ expense is «Закупка».
   const db = seed();
   const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
-  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 50, 'Инкассация', 'USD')").run(sh);
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 50, 'Закупка', 'USD')").run(sh);
   const r = cashierReport(db, RANGE, null);
   assert.deepEqual(r.expense.rows[0].slice(3, 6), [0, 50, 'нет курса']);
   assert.equal(r.kpi.expense, 0, 'доллары никогда не считаются сумами');
@@ -185,10 +187,11 @@ test('долларовый расход без курса — 0 сумов и «
 });
 
 test('плоская выгрузка с долларами: «Сумма» по-прежнему сходится с итогом', () => {
+  // Spec §9 (FIN_SHIFT_V1) changed this: «Инкассация» is no longer an expense (it is «Сдано»), so the sample $ expense is «Закупка».
   const db = seed();
   invoiceWith(db, { amount: 400000 });
   const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
-  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 50, 'Инкассация', 'USD')").run(sh);
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 50, 'Закупка', 'USD')").run(sh);
   db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2000-01-01', 12000, 'manual')").run();
   const r = cashierReport(db, RANGE, null);
   assert.deepEqual(r.columns, ['Тип', 'Дата', 'Назначение', 'Врач / тип', 'Пациент', 'Способ оплаты', 'Сумма', '$', 'Курс', 'Счёт', 'Провёл']);
@@ -214,9 +217,10 @@ test('доллары не попадают в сумы: расход в $ без
 
 // USD_PAY_V1 — доллары без курса видны: сумма не сконвертированных долларов.
 test('kpi.expense_usd_unrated: доллары без единого курса — не 0 молча', () => {
+  // Spec §9 (FIN_SHIFT_V1) changed this: «Инкассация» is no longer an expense (it is «Сдано»), so the sample $ expense is «Закупка».
   const db = seed();
   const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
-  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 50, 'Инкассация', 'USD')").run(sh);
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 50, 'Закупка', 'USD')").run(sh);
   db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', 20, 'Закупка', 'USD')").run(sh);
   let k = cashierReport(db, RANGE, null).kpi;
   assert.equal(k.expense, 0);
@@ -259,12 +263,13 @@ test('доллары с депозитом ($91.67 + $8.33): приход в $ �
 });
 
 test('фильтр по филиалу и доллары: и приход в $, и расход в $', () => {
+  // Spec §9 (FIN_SHIFT_V1) changed this: «Инкассация» is no longer an expense (it is «Сдано»), so the sample $ expense is «Закупка».
   const db = seed();
   const mk = (branch, usd, outUsd) => {
     const inv = invoiceWith(db, { branch, amount: usd * 12000, method: 'usd' });
     db.prepare('UPDATE payments SET usd_amount = ?, fx_rate = 12000 WHERE invoice_id = ?').run(usd, inv);
     const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, branch_id, status) VALUES (1,?,'open')").run(branch).lastInsertRowid;
-    db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', ?, 'Инкассация', 'USD')").run(sh, outUsd);
+    db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency) VALUES (?, 'out', ?, 'Закупка', 'USD')").run(sh, outUsd);
   };
   mk(1, 100, 10); mk(2, 50, 20);
   db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2000-01-01', 12000, 'ofb')").run();
@@ -272,5 +277,77 @@ test('фильтр по филиалу и доллары: и приход в $, 
   assert.deepEqual([one.income_usd, one.expense_usd, one.income, one.expense], [100, 10, 1200000, 120000]);
   const all = cashierReport(db, RANGE, null).kpi;
   assert.deepEqual([all.income_usd, all.expense_usd], [150, 30]);
+  db.close();
+});
+
+// FIN_SHIFT_V1 — спека §9: «Инкассация» и «Трансфер в казначейство» деньги только
+// сдают — это не расход, у них своя строка «Сдано (инкассация, казначейство)»;
+// «Размен из казначейства» — строка «Получено на размен». Итог в кассе — то, что
+// осталось в ящике: приход − расход − сдано + получено на размен.
+function tillMove(db, sh, kind, amount, code, { currency = 'UZS', note = '' } = {}) {
+  const c = db.prepare('SELECT id, name FROM fin_categories WHERE system_code = ? OR name = ?').get(code, code);
+  db.prepare(`INSERT INTO cash_movements (shift_id, kind, amount, article, note, created_by, currency, category_id)
+              VALUES (?, ?, ?, ?, ?, 1, ?, ?)`).run(sh, kind, amount, c.name, note, currency, c.id);
+}
+
+test('§9: сдано и получено на размен — свои строки, в расход не идут; итог в кассе сходится', () => {
+  const db = seed();
+  invoiceWith(db, { amount: 500000 });
+  db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2000-01-01', 12000, 'ofb')").run();
+  const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
+  tillMove(db, sh, 'out', 30000, 'Хозяйственные товары', { note: 'Мыло' });
+  tillMove(db, sh, 'out', 200000, 'till_collection');
+  tillMove(db, sh, 'out', 10, 'till_treasury', { currency: 'USD' });
+  tillMove(db, sh, 'in', 50000, 'till_change');
+  tillMove(db, sh, 'in', 70000, 'Спонсорская помощь');   // обычное «Внести» в отчёт кассира не входит, как и раньше
+  // строка предыдущей версии без статьи — по тексту
+  db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, created_by) VALUES (?, 'out', 10000, 'Инкассация', 1)").run(sh);
+
+  const r = cashierReport(db, RANGE, null);
+  assert.equal(r.kpi.expense, 30000);
+  assert.equal(r.kpi.handed_over, 200000 + 120000 + 10000);
+  assert.equal(r.kpi.handed_over_usd, 10);
+  assert.equal(r.kpi.change_received, 50000);
+  assert.equal(r.kpi.net, 500000 - 30000 - 330000 + 50000);
+  assert.equal(r.expense.rows.length, 1);
+  assert.equal(r.expense.total, 30000);
+
+  assert.deepEqual(r.handover.columns, ['Дата', 'Движение', 'Статья', 'Комментарий', 'Сумма', '$', 'Курс', 'Провёл']);
+  assert.equal(r.handover.rows.length, 4);
+  const kinds = r.handover.rows.map((x) => x[1]).sort();
+  assert.deepEqual(kinds, ['Получено на размен', 'Сдано', 'Сдано', 'Сдано']);
+  assert.equal(r.handover.total, -330000 + 50000, 'сдано — минусом, получено — плюсом');
+  const usdRow = r.handover.rows.find((x) => x[5] !== '');
+  assert.deepEqual(usdRow.slice(4, 7), [-120000, -10, 12000]);
+
+  // плоский лист: те же строки, «Сумма» складывается в итог
+  const i = r.columns.indexOf('Сумма');
+  assert.equal(r.rows.reduce((n, row) => n + (Number(row[i]) || 0), 0), r.kpi.net);
+  assert.equal(r.rows.filter((x) => x[0] === 'Сдано').length, 3);
+  assert.equal(r.rows.filter((x) => x[0] === 'Получено на размен').length, 1);
+  db.close();
+});
+
+test('§9: переименованная «Инкассация» остаётся внутренней — решает статья, а не текст', () => {
+  const db = seed();
+  const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
+  db.prepare("UPDATE fin_categories SET name = 'Сдача в банк' WHERE system_code = 'till_collection'").run();
+  tillMove(db, sh, 'out', 40000, 'till_collection');
+  const k = cashierReport(db, RANGE, null).kpi;
+  assert.equal(k.expense, 0);
+  assert.equal(k.handed_over, 40000);
+  db.close();
+});
+
+test('§9: сдано в $ без курса — 0 сумов, доллары видны', () => {
+  const db = seed();
+  const sh = db.prepare("INSERT INTO cash_shifts (cashier_id, opening_float, status) VALUES (1, 0, 'open')").run().lastInsertRowid;
+  tillMove(db, sh, 'out', 25, 'till_treasury', { currency: 'USD' });
+  const r = cashierReport(db, RANGE, null);
+  assert.equal(r.kpi.handed_over, 0);
+  assert.equal(r.kpi.handed_over_usd, 25);
+  assert.equal(r.kpi.handover_usd_unrated, 25);
+  assert.equal(r.kpi.expense_usd_unrated, 0);
+  assert.equal(r.handover.rows[0][6], 'нет курса');
   db.close();
 });

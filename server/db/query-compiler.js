@@ -1,4 +1,4 @@
-import { tableEntry, canRead, canWrite, readableColumns, writableColumns, filterAllowed, embedEntry, jsonColumns } from './schema-registry.js';
+import { tableEntry, canRead, canWrite, readableColumns, writableColumns, filterAllowed, embedEntry, jsonColumns, columnGuard, canSeeColumn } from './schema-registry.js';
 import { effectiveRoles } from '../services/roles.js';
 import { phoneKey } from '../../public/js/admin/views/crm-phone-match.js';   // PHONE_KEY_V1
 
@@ -81,7 +81,7 @@ export function compile(desc, user) {
   const role = effectiveRoles(user);
   if (op === 'select') {
     if (!canRead(table, role)) throw new CompileError('not allowed', 403);
-    return compileSelect(desc, table);
+    return compileSelect(desc, table, { roles: role, user });
   }
   // upsert = insert + update: it needs BOTH permissions (a role that can only
   // insert must not gain an update path through ON CONFLICT DO UPDATE).
@@ -103,18 +103,64 @@ function validateTable(name) {
   return name;
 }
 
-function compileSelect(desc, table) {
-  const { projection, joins, embeds } = parseColumns(desc.columns, table);
+// COLUMN_GUARD_V1 — one base or embed column as the caller may see it (registry
+// `read.guard`): the plain reference; NULL; the JSON array with the guarded keys
+// removed (`strip`); or, with `self`, the plain value on the caller's own row and
+// the masked one elsewhere. The only bound value is the caller's own user id,
+// pushed onto `ctx.params` in projection order (the SELECT list comes before every
+// WHERE parameter). Keys and the self column come from the registry, never from
+// the request.
+function columnSql(table, qual, col, ctx) {
+  const ref = `"${qual}"."${col}"`;
+  const g = columnGuard(table, col);
+  if (!g || canSeeColumn(table, col, ctx.roles)) return ref;
+  const masked = g.strip
+    ? `(CASE WHEN json_valid(${ref}) AND json_type(${ref}) = 'array' THEN (SELECT json_group_array(json(json_remove("guard_each"."value", ${g.strip.map((k) => `'$.${k}'`).join(', ')}))) FROM json_each(${ref}) AS "guard_each" WHERE "guard_each"."type" = 'object') END)`
+    : 'NULL';
+  if (g.self && ctx.user && ctx.user.id != null) {
+    ctx.params.push(ctx.user.id);
+    return `(CASE WHEN "${qual}"."${g.self}" = ? THEN ${ref} ELSE ${masked} END)`;
+  }
+  return masked;
+}
+
+// The whole readable row as this caller may see it — for a route that re-reads a
+// row it has just written (routes/db.js, insert `returning`).
+export function rowProjection(table, user) {
+  const ctx = { roles: effectiveRoles(user), user, params: [] };
+  const sql = readableColumns(table).map((c) => `${columnSql(table, table, c, ctx)} AS "${c}"`).join(', ');
+  return { sql, params: ctx.params };
+}
+
+// A guarded column the caller cannot see in every row may not steer the query
+// either: sorting or filtering by it would leak the hidden value by row order.
+function assertVisibleFilters(filters, table, ctx) {
+  for (const f of Array.isArray(filters) ? filters : []) {
+    const terms = f && Array.isArray(f.or) ? f.or : [f];
+    for (const t of terms) {
+      if (t && typeof t.col === 'string' && !canSeeColumn(table, t.col, ctx.roles)) {
+        throw new CompileError('unknown filter column', 400);
+      }
+    }
+  }
+}
+
+function compileSelect(desc, table, ctx) {
+  const pctx = { ...ctx, params: [] };
+  const { projection, joins, embeds } = parseColumns(desc.columns, table, pctx);
   let sql = `SELECT ${projection.join(', ')} FROM "${table}"`;
   for (const j of joins) sql += ` ${j}`;
 
-  const { clause, params } = compileFilters(desc.filters, table, { qualify: true });
+  assertVisibleFilters(desc.filters, table, ctx);
+  const { clause, params: whereParams } = compileFilters(desc.filters, table, { qualify: true });
   if (clause) sql += ` WHERE ${clause}`;
+  const params = [...pctx.params, ...whereParams];
 
   if (desc.order !== undefined) {
     if (!Array.isArray(desc.order)) throw new CompileError('order must be an array', 400);
     const parts = desc.order.map((o) => {
       if (!readableColumns(table).includes(o.col)) throw new CompileError('unknown column', 400);
+      if (!canSeeColumn(table, o.col, ctx.roles)) throw new CompileError('unknown column', 400);
       return `"${o.col}" ${o.asc === false ? 'DESC' : 'ASC'}`;
     });
     if (parts.length) sql += ` ORDER BY ${parts.join(', ')}`;
@@ -202,7 +248,7 @@ function compileEmbed(parentTable, parentQual, parentPath, token, out) {
     if (EMBED_TOKEN.test(sub)) { compileEmbed(embed.table, path, path, sub, out); continue; }
     if (!embed.columns.includes(sub)) throw new CompileError('unknown embed column', 400);
     if (!entry.columns.includes(sub)) entry.columns.push(sub);
-    out.projection.push(`"${path}"."${sub}" AS "${path}.${sub}"`);
+    out.projection.push(`${columnSql(embed.table, path, sub, out.ctx)} AS "${path}.${sub}"`);
   }
 }
 
@@ -217,14 +263,14 @@ function compileEmbed(parentTable, parentQual, parentPath, token, out) {
 // is ALWAYS aliased ("beds" AS "from"), which lets two embeds of the same
 // table coexist without a duplicate-join SQL error and keeps every embed's
 // qualifier equal to its output name.
-function parseColumns(columns, table) {
+function parseColumns(columns, table, ctx) {
   // easymed's views pass multi-line template-string selects; supabase-js strips
   // whitespace from the select string before parsing, and so do we (column and
   // relation identifiers can never contain whitespace).
   columns = String(columns == null ? '' : columns).replace(/\s+/g, '');
   if (columns === '*') {
     return {
-      projection: readableColumns(table).map((c) => `"${table}"."${c}" AS "${c}"`),
+      projection: readableColumns(table).map((c) => `${columnSql(table, table, c, ctx)} AS "${c}"`),
       joins: [],
       embeds: [],
     };
@@ -237,17 +283,17 @@ function parseColumns(columns, table) {
 
   for (const token of tokens) {
     if (EMBED_TOKEN.test(token)) {
-      compileEmbed(table, table, '', token, { joins, projection, embedsMap });
+      compileEmbed(table, table, '', token, { joins, projection, embedsMap, ctx });
       continue;
     }
 
     if (token === '*') {
-      for (const c of readableColumns(table)) projection.push(`"${table}"."${c}" AS "${c}"`);
+      for (const c of readableColumns(table)) projection.push(`${columnSql(table, table, c, ctx)} AS "${c}"`);
       continue;
     }
 
     if (!readableColumns(table).includes(token)) throw new CompileError('unknown column', 400);
-    projection.push(`"${table}"."${token}" AS "${token}"`);
+    projection.push(`${columnSql(table, table, token, ctx)} AS "${token}"`);
   }
 
   const embeds = [...embedsMap.entries()].map(([name, entry]) => ({ name, columns: entry.columns }));

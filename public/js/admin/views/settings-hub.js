@@ -26,6 +26,7 @@ import { NAV_MODULES } from '../permissions.js';   // ROLE_KEYS_V2 — one sourc
 import { importExportButtons } from './section-import-export.js?v=aug17e';   // SETTINGS_IMPORT_EXPORT_V1
 import { mergeSuggestions, normalizeFreeText } from './suggest-merge.js';   // REFERRAL_SOURCE_SPECIALTY_V1
 import { readFolded, writeFolded, toggleFolded, isFolded } from './settings-fold.js';   // SETTINGS_FOLD_V1
+import { versionLine } from '../app-version.js?v=fin2';   // APP_VERSION_V1 — «Версия X» наверху у администратора
 
 let state = { section: null };   // null = hub; else one of LOOKUP_CONFIG's keys
 
@@ -250,6 +251,8 @@ function renderHub(container) {
             h('div', null,
                 h('h1', { class: 'page-title' }, 'Настройки'),
                 h('p', { class: 'page-subtitle' }, 'Управление данными клиники — услуги, пользователи, плательщики, филиалы, направления и многое другое.'),
+                // APP_VERSION_V1 — администратор видит, какая версия программы работает.
+                isAdminUser() ? versionLine('p', { class: 'page-subtitle app-version', style: { marginTop: '4px', fontSize: '12px' } }) : null,
             ),
             h('div', { class: 'set-head-tools' }, foldAllButton(grid), searchInp),
         ),

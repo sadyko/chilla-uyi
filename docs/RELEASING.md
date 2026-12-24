@@ -524,6 +524,17 @@ which ones ran.
   `the updater cannot take its lock`). Rollbacks are paused then, and the
   server may confirm the update as it starts.
 
+**Back from 1.2.0 to 1.3.0 (the release that brings «Финансы»).** These two
+numbers are the real ones. When «Финансы» reconciles a shift, the cashier may
+leave some сум in the till for change. 1.3.0 starts the cashier's next shift
+with that money. 1.2.0 does not know about it: every shift it opens starts
+from 0, so while the clinic works in 1.2.0 that money is missing from the
+expected cash of its shifts. Nothing needs to be done in 1.2.0. After
+returning from 1.2.0, reconcile the shifts 1.2.0 closed in
+«Финансы → Сверка смен». Their carry is repaired automatically: when
+«Сверка смен» or «Остатки денег» is opened, 1.3.0 puts the money left for
+change back at the start of the next shift.
+
 So every migration must leave the database usable by the previous version:
 
 - **Add, do not change.** Add tables and columns. A new column must allow NULL

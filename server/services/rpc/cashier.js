@@ -9,6 +9,7 @@ import { assertTransition } from '../domain/lifecycle.js';
 import { hasAnyRole } from '../roles.js';
 import { USD_MAX } from '../../../public/js/shared/fx.js';   // USD_PAY_V1
 import { countsAsInflow, inflowSql } from '../../../public/js/shared/payment-methods.js';   // DEPOSIT_REVENUE_V1
+import { tillCategoryFor } from '../finance/till-map.js';   // FIN_SHIFT_V1 — текст старого экрана → статья
 
 export class RpcError extends Error {
   constructor(msg, status = 400) {
@@ -67,6 +68,7 @@ export function autoCloseStaleShifts(db) {
             expected_amount = ?,
             expected_usd = ?,
             over_short = 0,
+            recon_status = 'pending',
             notes = CASE WHEN notes IS NULL OR notes = '' THEN ? ELSE notes || ' · ' || ? END
         WHERE id = ? AND status = 'open'
       `).run(expected, expected, d.usd, 'Закрыта автоматически (конец дня 00:00)', 'Закрыта автоматически (конец дня 00:00)', shift.id);
@@ -77,18 +79,45 @@ export function autoCloseStaleShifts(db) {
 }
 
 // SHIFT_AUTO_V2 — касса полностью автоматическая: если у кассира нет открытой
-// смены (новая смена = новый день), она открывается сама с нулевым остатком.
+// смены (новая смена = новый день), она открывается сама.
 // Кассир не видит ни «Открыть смену», ни «Закрыть смену» — день закрывается
 // в полночь (autoCloseStaleShifts), день начинается с первого обращения.
+//
+// FIN_SHIFT_V1 — старт новой смены = остаток на размен (carry_uzs), который
+// финансист оставил в ящике на сверке ПОСЛЕДНЕЙ смены этого кассира. Берётся
+// один раз (carried_to_shift_id) и только у самой последней смены кассира: если
+// за сверенной сменой уже есть другая, остаток при сверке ушёл в неё сразу
+// (finance-shifts.js). Несверенная последняя смена остатка не даёт — старт 0,
+// а сверка потом поставит его в эту смену.
+// Сверенная последняя смена кассира, чей остаток ещё никуда не ушёл.
+function waitingCarry(db, cashierId) {
+  return db.prepare(`
+    SELECT s.id, s.carry_uzs FROM cash_shifts s
+     WHERE s.cashier_id = ? AND s.recon_status = 'confirmed' AND s.carried_to_shift_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM cash_shifts n WHERE n.cashier_id = s.cashier_id AND n.id > s.id)
+     ORDER BY s.id DESC LIMIT 1`).get(cashierId);
+}
+// 300000 → «300 000», 1500.5 → «1 500,50»
+function groupSum(v) {
+  const [i, f] = round2(v).toFixed(2).split('.');
+  return i.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (f === '00' ? '' : ',' + f);
+}
+
 export function ensureOpenShift(db, user) {
   autoCloseStaleShifts(db);
   let shift = db.prepare("SELECT * FROM cash_shifts WHERE cashier_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id);
   if (!shift) {
-    const info = db.prepare(`
-      INSERT INTO cash_shifts (cashier_id, opening_float, status, notes)
-      VALUES (?, 0, 'open', 'Открыта автоматически (начало дня)')
-    `).run(user.id);
-    shift = db.prepare('SELECT * FROM cash_shifts WHERE id = ?').get(info.lastInsertRowid);
+    const open = db.transaction(() => {
+      const prev = waitingCarry(db, user.id);
+      const float = prev ? round2(Number(prev.carry_uzs) || 0) : 0;
+      const info = db.prepare(`
+        INSERT INTO cash_shifts (cashier_id, opening_float, status, notes)
+        VALUES (?, ?, 'open', 'Открыта автоматически (начало дня)')
+      `).run(user.id, float);
+      if (prev) db.prepare('UPDATE cash_shifts SET carried_to_shift_id = ? WHERE id = ?').run(info.lastInsertRowid, prev.id);
+      return db.prepare('SELECT * FROM cash_shifts WHERE id = ?').get(info.lastInsertRowid);
+    });
+    shift = open();
   }
   return shift;
 }
@@ -112,10 +141,25 @@ export function openCashShift(db, args, user) {
       throw new RpcError('You already have an open shift.', 400);
     }
 
+    // FIN_SHIFT_V1 — в ящике ждёт остаток на размен со сверки: смена открывается с
+    // ним, как и автооткрытие. Вписан другой старт — отказ: иначе остаток пропал бы
+    // из ожидаемого и вернулся бы недостачей и излишком.
+    const prev = waitingCarry(db, user.id);
+    const carry = prev ? round2(Number(prev.carry_uzs) || 0) : 0;
+    let float = openingFloat;
+    if (carry > 0) {
+      const typed = args && args.opening_float !== undefined && args.opening_float !== null;
+      if (typed && openingFloat !== carry) {
+        throw new RpcError(`В кассе оставлено на размен ${groupSum(carry)} сум — смена открывается с этой суммой.`, 400);
+      }
+      float = carry;
+    }
+
     const info = db.prepare(`
       INSERT INTO cash_shifts (cashier_id, branch_id, opening_float, status)
       VALUES (?, ?, ?, 'open')
-    `).run(user.id, branchId, openingFloat);
+    `).run(user.id, branchId, float);
+    if (prev) db.prepare('UPDATE cash_shifts SET carried_to_shift_id = ? WHERE id = ?').run(info.lastInsertRowid, prev.id);
 
     const shift = db.prepare('SELECT * FROM cash_shifts WHERE id = ?').get(info.lastInsertRowid);
     return { shift };
@@ -166,6 +210,7 @@ export function closeCashShift(db, args, user) {
           expected_amount = ?,
           expected_usd = ?,
           over_short = ?,
+          recon_status = 'pending',
           notes = ?
       WHERE id = ?
     `).run(countedAmount, expected, d.usd, overShort, notes, shiftId);
@@ -213,6 +258,29 @@ export function drawerFor(db, shift) {
   };
 }
 
+// CASH_DEPOSIT_V1 — депозиты без пациента в ящике смены (rpc/deposits.js): внесённые
+// («Депозит без пациента», kind 'in') и прикреплённые к пациенту (изъятие «Депозит
+// прикреплён к пациенту», kind 'out' — та же сумма ушла оплатой счёта DEP-…). Они
+// уже в cash_in / cash_out и usd_in / usd_out; здесь — чтобы X-отчёт и плитки
+// показали их своей строкой, а не обычными внесениями и изъятиями.
+function depositMoves(db, shiftId) {
+  const blank = () => ({ n: 0, uzs: 0, usd: 0 });
+  const out = { unassigned: blank(), attached: blank() };
+  const rows = db.prepare(`
+    SELECT c.system_code AS code, m.currency, COUNT(*) AS n, COALESCE(SUM(m.amount), 0) AS s
+      FROM cash_movements m JOIN fin_categories c ON c.id = m.category_id
+     WHERE m.shift_id = ?
+       AND ((c.system_code = 'deposit_unassigned' AND m.kind = 'in') OR (c.system_code = 'deposit_attached' AND m.kind = 'out'))
+     GROUP BY c.system_code, m.currency`).all(shiftId);
+  for (const r of rows) {
+    const g = r.code === 'deposit_unassigned' ? out.unassigned : out.attached;
+    g.n += r.n;
+    if (r.currency === 'USD') g.usd = round2(g.usd + r.s);
+    else g.uzs = round2(g.uzs + r.s);
+  }
+  return out;
+}
+
 // DEPOSIT_REVENUE_V1 — «кошелёк» показываем отдельной строкой, но в ИТОГ смены
 // не кладём: этих денег кассир при себе не видел, они пришли раньше — когда
 // принимали депозит. Иначе на пересчёте смена требовала бы объяснить сумму,
@@ -249,6 +317,7 @@ export function cashShiftSummary(db, args, user) {
   const branch = shift.branch_id
     ? db.prepare('SELECT name FROM branches WHERE id = ?').get(shift.branch_id)
     : db.prepare('SELECT name FROM branches ORDER BY id LIMIT 1').get();
+  const dm = depositMoves(db, shift.id);   // CASH_DEPOSIT_V1
 
   return {
     shift, totals,
@@ -258,13 +327,58 @@ export function cashShiftSummary(db, args, user) {
     // USD_PAY_V1 — доллары в ящике и откуда они
     expected_usd: d.usd, usd_received: d.usd_received, change_uzs: d.change_uzs,
     usd_in: d.moves.usd_in, usd_out: d.moves.usd_out,
+    deposits_unassigned: dm.unassigned, deposits_attached: dm.attached,
     cashier_name: (db.prepare('SELECT full_name, username FROM users WHERE id = ?').get(shift.cashier_id) || {}).full_name || null,
     branch_name: branch ? branch.name : null,
   };
 }
 
+// FIN_SHIFT_V1 — статья движения кассы. Новый экран присылает category_id:
+// активная статья, отмеченная для этой стороны («в кассе: внести / изъять»).
+// В article пишется её имя — его читает предыдущая версия. Старый экран из кэша
+// браузера присылает только текст: он переводится в статью тем же правилом, что
+// и миграция 116 (tillCategoryFor), а сам текст остаётся как был.
+// «Зарплата / аванс» переводится в статью зарплаты, но выдача без сотрудника не видна
+// в «Финансы → Зарплата → Выплачено» — её выдали бы второй раз: такой текст — отказ.
+const SALARY_CODES = new Set(['payout_advance', 'payout_salary', 'payout_bonus']);
+function tillCategoryOf(db, args, kind) {
+  const raw = args && args.category_id;
+  if (raw === undefined || raw === null || raw === '') {
+    const article = args && typeof args.article === 'string' ? args.article.slice(0, 200) : '';
+    const categoryId = tillCategoryFor(article, kind);
+    const c = db.prepare('SELECT system_code FROM fin_categories WHERE id = ?').get(categoryId);
+    if (c && SALARY_CODES.has(c.system_code)) throw new RpcError('Зарплату выдают в «Финансы → Зарплата».', 400);
+    return { category_id: categoryId, article };
+  }
+  if (!isPositiveInt(raw)) throw new RpcError('Выберите статью из списка.', 400);
+  const c = db.prepare('SELECT id, name, active, till_in, till_out FROM fin_categories WHERE id = ?').get(raw);
+  if (!c) throw new RpcError('Статья не найдена — обновите список.', 400);
+  if (!c.active) throw new RpcError(`Статья «${c.name}» отключена — выберите другую.`, 400);
+  if (!(kind === 'in' ? c.till_in : c.till_out)) {
+    throw new RpcError(`Статья «${c.name}» не для «${kind === 'in' ? 'Внести' : 'Изъять'}».`, 400);
+  }
+  return { category_id: c.id, article: c.name };
+}
+
+// FIN_SHIFT_V1 — статьи кассы для окна «Внести» / «Изъять»: активные, по
+// сторонам. Свой RPC, потому что список статей «Финансов» (fin_categories_list)
+// кассиру не выдан.
+export function tillCategories(db, _args, user) {
+  requireRole(user, SHIFT_ROLES);
+  const rows = db.prepare(`
+    SELECT id, name, till_in, till_out, internal FROM fin_categories
+     WHERE active = 1 AND (till_in = 1 OR till_out = 1)
+     ORDER BY internal, id`).all();
+  const side = (key) => rows.filter((r) => r[key] === 1)
+    .map((r) => ({ id: r.id, name: r.name, internal: r.internal === 1 }));
+  return { in: side('till_in'), out: side('till_out') };
+}
+
 // CASHIER_DESIGN_V2 — «Внести» / «Изъять»: a drawer movement on the caller's
 // own open shift. Withdrawals may not overdraw the drawer.
+// FIN_SHIFT_V1 — смены нет (новый день, «Закрыть и сверить» в «Финансах») —
+// вчерашняя закрывается, своя открывается: «Нет открытой смены» больше нет, и
+// движение после полуночи не ложится во вчерашнюю смену.
 export function cashMove(db, args, user) {
   requireRole(user, SHIFT_ROLES);
 
@@ -285,14 +399,11 @@ export function cashMove(db, args, user) {
   if (currency === 'USD' && (!Number.isInteger(rawAmount) || rawAmount < 1 || rawAmount > USD_MAX)) {
     throw new RpcError('Доллары — целое число от 1 до 100 000.', 400);
   }
-  const article = String((args && args.article) || '').slice(0, 200);
-  const note = String((args && args.note) || '').slice(0, 500);
+  const note = args && typeof args.note === 'string' ? args.note.slice(0, 500) : '';
 
   const run = db.transaction(() => {
-    const shift = db.prepare("SELECT * FROM cash_shifts WHERE cashier_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id);
-    if (!shift) {
-      throw new RpcError('Нет открытой смены — откройте смену, чтобы двигать наличные.', 400);
-    }
+    const { category_id: categoryId, article } = tillCategoryOf(db, args, kind);
+    const shift = ensureOpenShift(db, user);
     if (kind === 'out') {
       const d = drawerFor(db, shift);
       const have = currency === 'USD' ? d.usd : d.uzs;
@@ -303,9 +414,9 @@ export function cashMove(db, args, user) {
       }
     }
     const info = db.prepare(`
-      INSERT INTO cash_movements (shift_id, kind, amount, article, note, created_by, currency)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(shift.id, kind, amount, article, note, user.id, currency);
+      INSERT INTO cash_movements (shift_id, kind, amount, article, note, created_by, currency, category_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(shift.id, kind, amount, article, note, user.id, currency, categoryId);
     return { movement: db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(info.lastInsertRowid) };
   });
 
@@ -332,10 +443,8 @@ export function shiftReport(db, args, user) {
       throw new RpcError('You may only view your own shift.', 403);
     }
   } else {
-    shift = db.prepare("SELECT * FROM cash_shifts WHERE cashier_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id);
-    if (!shift) {
-      throw new RpcError('Нет открытой смены.', 400);
-    }
+    // FIN_SHIFT_V1 — своя смена: вчерашняя закрывается, нет своей — открывается.
+    shift = ensureOpenShift(db, user);
   }
 
   const totals = paymentTotals(db, shift.id);
@@ -350,6 +459,7 @@ export function shiftReport(db, args, user) {
      ORDER BY p.paid_at DESC
   `).all(shift.id);
   const movements = db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id DESC').all(shift.id);
+  const dm = depositMoves(db, shift.id);   // CASH_DEPOSIT_V1
 
   return {
     shift, totals, payments, movements,
@@ -358,6 +468,7 @@ export function shiftReport(db, args, user) {
     expected_drawer: d.uzs,
     expected_usd: d.usd, usd_received: d.usd_received, change_uzs: d.change_uzs,   // USD_PAY_V1
     usd_in: d.moves.usd_in, usd_out: d.moves.usd_out,
+    deposits_unassigned: dm.unassigned, deposits_attached: dm.attached,
     cashier_name: (db.prepare('SELECT full_name FROM users WHERE id = ?').get(shift.cashier_id) || {}).full_name || null,
   };
 }

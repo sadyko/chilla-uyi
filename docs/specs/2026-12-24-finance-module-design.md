@@ -160,7 +160,11 @@ cash, the cashiers' tills included; it holds сум and $. Карта and Бан
 a place = sum of its live entries (in − out) per currency.
 
 **Start:** the finance manager sets a **start date** and the opening balances (Касса сум,
-Касса $, Карта, Банк) on «Остатки», as at the start of that day (cash in the tills included).
+Касса $, Карта, Банк) on «Остатки», as at the start of that day. The cashiers' tills must be
+empty on the start date: choose a start date after a day when the tills were handed over, and
+do not count till cash in the openings. Money still in a till comes in as surplus (излишек) at
+that shift's first reconciliation (§5), so counting it in the openings too would count it twice.
+The screen says the same under the start date.
 Each opening is an entry `kind='opening'` dated the start date. Saving openings again voids the
 previous ones. The start date can be changed only while there are no entries other than
 openings and no confirmed shifts. No entry may be dated before the start date or after today.

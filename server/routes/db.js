@@ -1,6 +1,5 @@
 import { Router } from 'express';
-import { compile, CompileError } from '../db/query-compiler.js';
-import { readableColumns } from '../db/schema-registry.js';
+import { compile, CompileError, rowProjection } from '../db/query-compiler.js';
 
 // The one HTTP door onto the database: every request is compiled through
 // the allow-list registry (query-compiler.js) before it touches SQLite.
@@ -41,9 +40,10 @@ export function dbRoutes(db) {
         }
         const info = db.prepare(sql).run(...params);
         if (!meta.returning) return res.json({ data: null });
-        const row = db.prepare(
-          `SELECT ${readableColumns(meta.table).map((c) => `"${c}"`).join(', ')} FROM "${meta.table}" WHERE rowid = ?`
-        ).get(info.lastInsertRowid);
+        // COLUMN_GUARD_V1 — the same projection a select would give this caller.
+        const proj = rowProjection(meta.table, req.user);
+        const row = db.prepare(`SELECT ${proj.sql} FROM "${meta.table}" WHERE rowid = ?`)
+          .get(...proj.params, info.lastInsertRowid);
         return respondRows(res, [row], meta, null);
       }
 

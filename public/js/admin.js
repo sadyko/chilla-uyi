@@ -23,8 +23,9 @@ import { wireNavDrawer, applyStoredCollapse, isNarrowViewport } from './admin/na
 import {
     verifyLogin, actorFromUser,
     rehydrateUserFromSession, completeFirstLoginReset, signOutAndReload,
-} from './admin/auth.js?v=admdoc3';
-import { t, tr, getLang, setLang, onLangChange } from './admin/i18n.js?v=pathway1';   // TS_TAB_I18N_V1 — tr() for tab labels
+} from './admin/auth.js?v=fin2';
+import { t, tr, getLang, setLang, onLangChange } from './admin/i18n.js?v=fin2';   // TS_TAB_I18N_V1 — tr() for tab labels
+import { versionLine, paintVersion } from './admin/app-version.js?v=fin2';   // APP_VERSION_V1 — «Версия X» в меню пользователя
 import { initClinicContext, ensureClinicContext } from './admin/clinic-context.js?v=localclinic2';   // CLINIC_AFTER_LOGIN_V1
 import { renderVerificationBanner } from './admin/verify-banner.js?v=vb2';   // MODEL_A_VERIFY_V1
 import { renderSetupChecklist } from './admin/setup-checklist.js?v=nolicense1';     // ONBOARDING_CHECKLIST_V1
@@ -34,39 +35,39 @@ import { renderBranchPicker } from './admin/branch-picker.js';
 import { loadDocBrandingAsync } from './admin/views/doc-settings.js?v=sep04cut';   // DOC_SETTINGS_UNIFY_V1
 
 import { renderDashboard }    from './admin/views/dashboard.js?v=dash4';
-import { renderFinance }      from './admin/views/finance.js?v=fin1';   // FIN_ROLE_V1 — «Финансы»
+import { renderFinance }      from './admin/views/finance.js?v=fin2';   // FIN_ROLE_V1 — «Финансы»
 import { renderPublicSite }   from './admin/views/public-site.js?v=pub6';   // PUBLIC_SITE_V1
 import { renderPatients }     from './admin/views/patients.js?v=tabletnav1';
 import { renderVisits }       from './admin/views/visits.js?v=tabletnav1';   // VISITS_V1 — money-free scheduling
 import { renderServices }     from './admin/views/services.js?v=aug17e';   // SERVICES_CATALOG_V1 — + routing type + Type/Doctor/Lab columns + radiology
 import { renderRegistration } from './admin/views/registration.js?v=sep04c';
 import { renderRoomCalendar } from './admin/views/room-calendar.js?v=aug17e';   // RESCAL_WIRE_V1 — «Календарь записи» (legacy Scheduling retired)
-import { renderConsultation }     from './admin/views/consultation.js?v=cov1';
+import { renderConsultation }     from './admin/views/consultation.js?v=fin2';
 import { renderServiceWorkspace } from './admin/views/service-workspace.js?v=aug17e';
 import { renderPatientCard }  from './admin/views/patient-card.js?v=depacc2';   // PATIENT_CARD_DESIGN_V2 + SVC_ROW_ACTIONS_V1 (?v must match service-workspace.js)
 import { renderPlaceholder }  from './admin/views/placeholder.js';
-import { renderSectionCrud }  from './admin/views/section-crud.js?v=crudphone1';
-import { renderCashier, renderCashierHead } from './admin/views/cashier-desk.js?v=usdpay4';   // CASHIER_DESIGN_V2 + CASHIER_ROW_FIT_V1 — patient cell width, RU status, compact date
+import { renderSectionCrud }  from './admin/views/section-crud.js?v=fin2';
+import { renderCashier, renderCashierHead } from './admin/views/cashier-desk.js?v=fin2';   // CASHIER_DESIGN_V2 + CASHIER_ROW_FIT_V1 — patient cell width, RU status, compact date
 import { renderReport }       from './admin/views/report.js';
 import { renderLaboratory }   from './admin/views/laboratory.js?v=labacc1';   // LAB_GROUP_V1 — patient-grouped queue + combined worksheet
 import { renderProcedures }   from './admin/views/procedures.js?v=unassigned1';
 import { renderQueue }       from './admin/views/queue.js?v=q6';   // QUEUE_BOARD_V1
 import { renderFunds }        from './admin/views/funds.js?v=fundscroll1';   // FUND_CASES_V1
-import { renderMedreps }      from './admin/views/medreps.js?v=mrep11';   // MEDREPS_V1
+import { renderMedreps }      from './admin/views/medreps.js?v=fin2';   // MEDREPS_V1
 import { renderCrm }          from './admin/views/crm.js?v=crmwide1';   // CRM_V10 — поиск пациента: телефон (и короткая форма), дата рождения; CRM_SERVICE_FILTER_V1 — рейка категорий (тег поднят, иначе браузер оставит старую копию)
 import { renderDocsArchive }  from './admin/views/docs-archive.js?v=q3one';   // CLINICAL_DOCS_ARCHIVE_V1 — restored after concurrent clobber
 import { renderReports }      from './admin/views/reports.js?v=invstatus1';
-import { renderReportsHub }   from './admin/views/reports-hub.js?v=coverage2';   // REPORTS_HUB_RU_V1 — «Отчёты» card grid + full-screen report builder
+import { renderReportsHub }   from './admin/views/reports-hub.js?v=fin2';   // REPORTS_HUB_RU_V1 — «Отчёты» card grid + full-screen report builder
 import { renderWardBeds }     from './admin/views/ward-beds.js?v=ahx5';   // INPATIENT_LOCAL_V1 — fresh local ward/bed board (legacy beds.js was cloud-coupled)
 import { renderDoctorRoom }   from './admin/views/doctor-room.js?v=docroom1';   // DOCTOR_ROOM_V1 — Кабинет врача (consultation queue)
-import { renderEmployees }    from './admin/views/employees.js?v=docroom1';   // EMPLOYEE_EDITOR_V3 — per-service rate tables; v11 = RATE_LOAD_V2 (fixed rate survives reopen)
+import { renderEmployees }    from './admin/views/employees.js?v=fin2';   // EMPLOYEE_EDITOR_V3 — per-service rate tables; v11 = RATE_LOAD_V2 (fixed rate survives reopen)
 import { renderMarketing }    from './admin/views/marketing.js?v=btnright1';
 import { renderCallCenter }   from './admin/views/callcenter.js';
 import { renderDocuments }    from './admin/views/documents.js?v=doc-company1';
 import { renderLabSettings } from './admin/views/lab-settings.js?v=lispick1';   // LAB_SETTINGS_V1
 import { renderDiscountsSettings } from './admin/views/discounts-settings.js?v=btnright1';   // PATIENT_DISCOUNTS_V1
 import { renderApiSettings } from './admin/views/api-settings.js?v=api4';   // CLINIC_API_V1
-import { renderDoctorPay } from './admin/views/doctor-pay.js?v=dp1';   // DOCTOR_PAY_BULK_V1
+import { renderDoctorPay } from './admin/views/doctor-pay.js?v=fin2';   // DOCTOR_PAY_BULK_V1
 import { renderReferralSettings } from './admin/views/referral-settings.js?v=rr1';   // REFERRAL_REWARDS_V1
 import { renderCashierSettings } from './admin/views/cashier-settings.js?v=shiftmode1';   // CASHIER_SHIFT_MODE_V1
 import { renderTelegramSettings } from './admin/views/telegram-settings.js?v=tgcalm1';   // TELEGRAM_BOT_V1
@@ -78,7 +79,7 @@ import { renderPharmacy }    from './admin/views/pharmacy.js?v=ph2';   // PHARMA
 import { renderRequestsInbox } from './admin/views/requests-inbox.js?v=btnright1';
 import { renderPacs }         from './admin/views/pacs.js';
 import { renderInventory }    from './admin/views/inventory.js?v=inv4';   // INVENTORY_UI_V1 — Suppliers/PO/Requisitions/Counts tabs live
-import { renderSettingsHub }  from './admin/views/settings-hub.js?v=fx1';   // SETTINGS_HUB_V1 — Документы -> rich designer; Пациенты -> settings:patients route
+import { renderSettingsHub }  from './admin/views/settings-hub.js?v=fin2';   // SETTINGS_HUB_V1 — Документы -> rich designer; Пациенты -> settings:patients route
 import { renderPatientDocuments } from './admin/views/patient-documents.js?v=docsmodern1';   // PATIENT_DOCUMENTS_V1
 import { renderDocumentsSettings } from './admin/views/documents-settings.js?v=doc2';   // DOCUMENTS_SETTINGS_V1
 import { renderWebsiteSettings } from './admin/views/website-settings.js?v=web1';   // WEBSITE_ADMIN_V1
@@ -1797,6 +1798,9 @@ function renderAccountControls() {
         onclick: logout,
     }, Icon('ArrowRight', { size: 13 }), ' Log out'));
 
+    // APP_VERSION_V1 — какая версия программы работает: тихая строка внизу меню, у всех.
+    wrap.appendChild(versionLine('div', { id: 'app-version', class: 'app-version', style: { fontSize: '11px', color: 'var(--ink-400)', textAlign: 'center' } }));
+
     foot.appendChild(wrap);
 }
 
@@ -1966,7 +1970,7 @@ function showLogin() {
         btn.disabled = true;
         try {
             const res = await verifyLogin(userInp.value, passInp.value);
-            if (res.error) { errEl.textContent = res.error; passInp.focus(); passInp.select(); return; }
+            if (res.error) { errEl.textContent = tr(res.error); passInp.focus(); passInp.select(); return; }   // LOGIN_LOCKED_V1 — отказ входа переведённым
             const overlay = document.getElementById('login-overlay');
             if (overlay) overlay.remove();
             // First-login force-reset: signed in successfully with the temp
@@ -2615,6 +2619,7 @@ function startApp() {
         renderSidebar();
         renderCrumbs();
         setStatus(_lastStatusKey, _lastStatusOk);
+        paintVersion(document.getElementById('app-version'));   // APP_VERSION_V1 — меню пользователя само не перерисовывается
         for (const tab of state.tabs) { try { renderViewInto(tab); } catch (e) { console.warn('[lang] re-render', e); } }   // LANG_RERENDER_V1 — navigate() no-ops on open tabs, so re-render them directly
     });
     onBranchChange(() => {

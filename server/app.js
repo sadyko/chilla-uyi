@@ -48,7 +48,7 @@ export function createApp(db, { license = false } = {}) {
   app.use('/api/users', userRoutes(db));
   app.use('/api/db', requireAuth, dbRoutes(db));
   app.use('/api/rpc', requireAuth, rpcRoutes(db));
-  app.use('/api/storage', requireAuth, storageRoutes(path.join(getDataDir(), 'storage')));
+  app.use('/api/storage', requireAuth, storageRoutes(path.join(getDataDir(), 'storage'), db));   // STORAGE_ROLES_V1 — db: права разделов
 
   // Unknown /api paths answer JSON, not an HTML 404 page.
   app.use('/api', (req, res) => res.status(404).json({ error: { code: 'not_found', message: 'Unknown API endpoint.' } }));

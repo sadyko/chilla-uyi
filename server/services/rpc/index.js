@@ -16,7 +16,8 @@ import { ensureVisit } from './visits.js';
 import { issueQueueNumbers, queueBoard } from './queue.js';
 import { reservedNumbers, reserveQueueNumber, checkInReserved } from './queue-reservation.js';   // QUEUE_RESERVATION_V1
 import { fundCaseCreate, fundCaseAttach, fundCaseReuseDoc, fundCaseRemoveDoc, fundCaseSetStage, fundCaseSetFund, fundCaseBoard, fundCaseGet } from './fund-cases.js';   // FUND_CASES_V1
-import { createDeposit, acceptDeposit, cancelDeposit, refundDeposit, listDeposits, depositBalance } from './deposits.js';   // DEPOSIT_V1
+import { createDeposit, acceptDeposit, cancelDeposit, refundDeposit, listDeposits, depositBalance,
+  cashDeposit, cashDepositAttach, cashDepositsUnassigned } from './deposits.js';   // DEPOSIT_V1, CASH_DEPOSIT_V1
 import { documentsFeed } from './documents.js';   // DOCS_FEED_V1
 import { getClinicBySlug } from './clinic.js';
 import { callcenterReport } from './callcenter.js';
@@ -43,8 +44,15 @@ import { fundCaseDelete, fundCaseRestore, fundCaseDeletedList } from './fund-cas
 import { medrepBoard, medrepAssignDoctor, medrepDoctorActivity, medrepDoctorDetail, medrepInternalReferrals, medrepDoctorStatement } from './medreps.js';   // MEDREPS_V1
 import { partnerBotGet, partnerBotSave, partnerBotTest, partnerBotLinkRevoke } from './partner-bot.js';   // TELEGRAM_PARTNER_BOT_V1
 import { fxRateFor, fxRatesList, fxRateSet, fxFetchNow, fxSettingsSave, fxRatesMonth } from './fx-rates.js';   // FX_RATE_V1, FX_DESK_V1
+import { finSettingsGet, finStartSet, finOpeningsSave, finCategoriesList, finCategorySave, finEntriesList, finEntryCreate, finEntryVoid, finBalances, finCounterparties } from './finance.js';   // FIN_LEDGER_V1
+import { finShiftsList, finShiftGet, finShiftReconcile, tillCategories } from './finance-shifts.js';   // FIN_SHIFT_V1
+import { payrollMonthGet, payrollFill, payrollLineSave, payrollConfirm, payrollReopen, payrollPayoutCreate, payrollTermsSet, payrollLogList } from './payroll.js';   // PAYROLL_V1
+import { finReport } from './finance-reports.js';   // FIN_REPORTS_V1 — «Финансы → Отчёты»
+import { appVersion } from './app-version.js';   // APP_VERSION_V1 — «Версия X»
 
 export const RPC = {
+  // APP_VERSION_V1 — the running version (package.json of the code folder), any logged-in role.
+  app_version:              (db, args, user) => appVersion(db, args, user),
   get_clinic_by_slug:       (db, args, user) => getClinicBySlug(db, args, user),
   callcenter_report:        reportGuard(callcenterReport),   // REPORT_ACCESS_V1
   // ACCOMMODATION_AS_SERVICE_V1 — проживание становится услугой по кнопке
@@ -103,6 +111,11 @@ export const RPC = {
   refund_deposit:            (db, args, user) => refundDeposit(db, args, user),   // DEPOSIT_REFUND_V1
   list_deposits:             (db, args, user) => listDeposits(db, args, user),
   deposit_balance:           (db, args, user) => depositBalance(db, args, user),
+  // CASH_DEPOSIT_V1 — «Внести» → «Депозит пациента» в окне кассы; пациент необязателен,
+  // депозит без пациента прикрепляют к пациенту потом.
+  cash_deposit:              (db, args, user) => cashDeposit(db, args, user),
+  cash_deposit_attach:       (db, args, user) => cashDepositAttach(db, args, user),
+  cash_deposits_unassigned:  (db, args, user) => cashDepositsUnassigned(db, args, user),
   // QUEUE_BOARD_V1 — читающая сторона тех же номеров: доска «кто у кого
   // стоит» по назначениям за день. Доступ по выданному разделу 'queue'
   // (canViewSection), а не по списку ролей: раздел раздаётся в «Настройки →
@@ -212,6 +225,36 @@ export const RPC = {
   fx_fetch_now:                   (db, args, user) => fxFetchNow(db, args, user),
   fx_settings_save:               (db, args, user) => fxSettingsSave(db, args, user),
   fx_rates_month:                 (db, args, user) => fxRatesMonth(db, args, user),   // FX_DESK_V1 — окно «Курс доллара»
+  // FIN_LEDGER_V1 — «Финансы»: дата начала, остатки на начало, статьи, операции,
+  // остатки мест. Только администратор и финансист (finance/ledger.js requireFin).
+  fin_settings_get:               (db, args, user) => finSettingsGet(db, args, user),
+  fin_start_set:                  (db, args, user) => finStartSet(db, args, user),
+  fin_openings_save:              (db, args, user) => finOpeningsSave(db, args, user),
+  fin_categories_list:            (db, args, user) => finCategoriesList(db, args, user),
+  fin_category_save:              (db, args, user) => finCategorySave(db, args, user),
+  fin_entries_list:               (db, args, user) => finEntriesList(db, args, user),
+  fin_entry_create:               (db, args, user) => finEntryCreate(db, args, user),
+  fin_entry_void:                 (db, args, user) => finEntryVoid(db, args, user),
+  fin_balances:                   (db, args, user) => finBalances(db, args, user),
+  fin_counterparties:             (db, args, user) => finCounterparties(db, args, user),
+  // FIN_SHIFT_V1 — «Финансы → Сверка смен» (админ, финансист) и статьи кассы для
+  // окна «Внести» / «Изъять» (админ, кассир: список статей «Финансов» кассиру не выдан).
+  fin_shifts_list:                (db, args, user) => finShiftsList(db, args, user),
+  fin_shift_get:                  (db, args, user) => finShiftGet(db, args, user),
+  fin_shift_reconcile:            (db, args, user) => finShiftReconcile(db, args, user),
+  till_categories:                (db, args, user) => tillCategories(db, args, user),
+  // PAYROLL_V1 — «Финансы → Зарплата»: месяц, «Заполнить», премия/удержание, подтверждение,
+  // выплата (операция fin_entries) и «Условия» (пять полей сотрудника). Админ и финансист.
+  payroll_month_get:              (db, args, user) => payrollMonthGet(db, args, user),
+  payroll_fill:                   (db, args, user) => payrollFill(db, args, user),
+  payroll_line_save:              (db, args, user) => payrollLineSave(db, args, user),
+  payroll_confirm:                (db, args, user) => payrollConfirm(db, args, user),
+  payroll_reopen:                 (db, args, user) => payrollReopen(db, args, user),
+  payroll_payout_create:          (db, args, user) => payrollPayoutCreate(db, args, user),
+  payroll_terms_set:              (db, args, user) => payrollTermsSet(db, args, user),
+  payroll_log_list:               (db, args, user) => payrollLogList(db, args, user),   // PAYROLL_LOG_V1 — «История»
+  // FIN_REPORTS_V1 — «Финансы → Отчёты»: шесть видов отчёта, только admin и finance (requireFin внутри).
+  fin_report:                     (db, args, user) => finReport(db, args, user),
 
   // TELEGRAM_BOT_V1 — раздел «Telegram-бот» в настройках: токен, режимы
   // выдачи, проверка связи. Только admin; сам токен наружу не отдаётся.

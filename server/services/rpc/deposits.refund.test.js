@@ -182,3 +182,21 @@ test('старый депозит без счёта возвращается ч�
   assert.equal(depositBalance(db, { patient_id: pid }, CASH).balance, 0);
   db.close();
 });
+
+// FIN_SHIFT_V1 — возврат старого депозита строкой ящика сразу несёт статью
+// «Депозиты пациентов»: на сверке смены он проводится под ней (спека §3).
+test('старый депозит без счёта: строка возврата в ящике — со статьёй «Депозиты пациентов»', () => {
+  const { db, pid } = seed();
+  openCashShift(db, { opening_float: 1000000 }, CASH);
+  const dep = accepted(db, pid);
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(dep.invoice_id);
+  db.prepare('DELETE FROM payments WHERE invoice_id = ?').run(inv.id);
+  db.prepare('UPDATE patient_deposits SET invoice_id = NULL WHERE id = ?').run(dep.id);
+  db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(inv.id);
+  db.prepare('DELETE FROM invoices WHERE id = ?').run(inv.id);
+  refundDeposit(db, { deposit_id: dep.id }, CASH);
+  const m = db.prepare("SELECT m.*, c.system_code FROM cash_movements m LEFT JOIN fin_categories c ON c.id = m.category_id WHERE m.kind = 'out'").get();
+  assert.equal(m.system_code, 'patient_deposits');
+  assert.match(m.article, /^Возврат депозита/, 'текст остаётся — его читает предыдущая версия');
+  db.close();
+});

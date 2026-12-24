@@ -172,12 +172,11 @@ test('open/close/summary reject roles outside admin/cashier', () => {
 // ---------------------------------------------------------------------------
 // CASHIER_DESIGN_V2 — drawer movements, shift report, invoice list, void
 // ---------------------------------------------------------------------------
-test('cash_move: in/out affect drawer + close math; overdraw and no-shift rejected', () => {
+test('cash_move: in/out affect drawer + close math; overdraw rejected', () => {
   const { db, vid, vs1 } = seed();
   const { invoice } = createInvoiceForVisit(db, { visit_id: vid, visit_service_ids: [vs1] }, registrar); // 50000
 
-  // no open shift -> rejected
-  assert.throws(() => cashMove(db, { kind: 'in', amount: 1000 }, cashier), /смен|shift/i);
+  // Spec §5 «Closing» (FIN_SHIFT_V1) changed this: with no open shift cash_move now opens one instead of refusing (cashier.fin-shift.test.js).
 
   const { shift } = openCashShift(db, { opening_float: 10000 }, cashier);
   recordPayment(db, { invoice_id: invoice.id, amount: 20000, method: 'cash' }, cashier);

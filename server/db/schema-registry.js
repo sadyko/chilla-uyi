@@ -1,3 +1,5 @@
+import { FIN_ROLES } from '../services/roles.js';
+
 // CALLCENTER_ROLE_V1 — 'callcenter' joins the staff READ set like every other
 // role: the CRM board needs patients, users and services, and the app shell
 // loads reference tables for whoever is logged in. What makes the role narrow
@@ -15,6 +17,30 @@ const ALL_STAFF = ['admin','registrar','doctor','cashier','lab','nurse','invento
 // закрыты: старые выборки run_report (visits, patients, …) отдаются только тому,
 // кто читает их таблицы здесь (reports.js runReport).
 const SHELL_READERS = [...ALL_STAFF, 'finance'];
+
+// MEDICAL_READERS_V1 — кто читает медицинские данные через /api/db: результаты
+// анализов, диагнозы (patient_conditions), документы визитов, заключение визита,
+// аллергии и хронические болезни. Склад, колл-центр и менеджер фондов остаются в
+// ALL_STAFF ради справочников и карточки пациента (ФИО, телефон), но медицинского
+// экрана у них нет — анализ на ВИЧ им не нужен. Кассир остаётся: роль по умолчанию
+// открывает ему «Пациенты» (карту пациента целиком); сузить и его — решение владельца.
+const MEDICAL_READERS = ['admin','registrar','doctor','cashier','lab','nurse'];
+
+// COLUMN_GUARD_V1 — `read.guard`: колонка, которую видят не все читатели таблицы.
+// Читателю вне `roles` колонка приходит как null (строка та же, экраны, что её
+// перечисляют, не ломаются), а со `strip` — JSON-массив без этих ключей в каждой
+// записи. `self: 'id'` — свою строку (id = id вошедшего) читатель видит целиком.
+// Сортировать и фильтровать по закрытой колонке такому читателю нельзя.
+// Правило: кто правит колонку (write.update), тот её и читает — иначе пустое
+// значение вернулось бы в базу поверх настоящего (тест db-medical-readers).
+const MEDICAL_COLUMN = { roles: MEDICAL_READERS };
+// PAY_TERMS_GUARD_V1 — оклад, процент, KPI и ставки — данные «Финансов» (зарплатные
+// RPC открыты только FIN_ROLES). Свои условия врач видит в «Моём дашборде».
+const PAY_TERMS = { roles: FIN_ROLES, self: 'id' };
+// service_rates нужен всем: мастер записи, CRM и стационар выбирают по нему, кто
+// делает услугу и по какой своей цене (price). Ставка врача (pct, fix; percentage —
+// старое имя pct, fixed — имя суммы у referral_rates) — нет.
+const PAY_RATES = { roles: FIN_ROLES, self: 'id', strip: ['pct', 'percentage', 'fix', 'fixed'] };
 
 export const REGISTRY = {
   // CRM_V1 (mig 044) — журнал обращений; конверсия в пациента выставляет
@@ -65,7 +91,8 @@ export const REGISTRY = {
               'branch_id','primary_doctor_id','payer_id','referral_source_id','notes','photo_url','active',
               'registration_date','created_by','created_at','updated_at',
               'marital_status','emergency_contact_relation','payer_policy_id','insurance_policy_number','insurance_expiry_date',
-                'passport_number','passport_issued_by'] },
+                'passport_number','passport_issued_by'],
+              guard: { allergies: MEDICAL_COLUMN, chronic_conditions: MEDICAL_COLUMN } },   // MEDICAL_READERS_V1
     write:  {
       // CALLCENTER_ROLE_V1 — «Зарегистрировать» on a CRM card creates the patient
       // card from the call. INSERT only: the call centre opens a card for the
@@ -106,7 +133,8 @@ export const REGISTRY = {
   visits: {
     read:  { roles: ALL_STAFF, columns: ['id','patient_id','doctor_id','branch_id','visit_date',
              'duration_minutes','visit_kind','visit_type','status','referral_source_id','notes',
-             'conclusion','conclusion_type','created_by','created_at','updated_at'] },
+             'conclusion','conclusion_type','created_by','created_at','updated_at'],
+             guard: { conclusion: MEDICAL_COLUMN } },   // MEDICAL_READERS_V1
     write: {
       insert: { roles: ['admin','registrar','doctor'], columns: ['patient_id','doctor_id','branch_id','visit_date',
                 'duration_minutes','visit_kind','visit_type','status','referral_source_id','notes','created_by'] },
@@ -189,7 +217,7 @@ export const REGISTRY = {
     filters: ['id','device','device_code'],
   },
   lab_results: {
-    read:  { roles: ALL_STAFF, columns: ['id','visit_service_id','parameter','value','numeric_value','unit','reference_range','flag','notes','entered_by','entered_at','verified_by','verified_at','created_at','ref_low','ref_high','source'] },   // ref_low/high: LAB_HANDLING_V1 (mig 041); source: LIS_INGEST_V1 — только чтение, ставит сервер
+    read:  { roles: MEDICAL_READERS, columns: ['id','visit_service_id','parameter','value','numeric_value','unit','reference_range','flag','notes','entered_by','entered_at','verified_by','verified_at','created_at','ref_low','ref_high','source'] },   // ref_low/high: LAB_HANDLING_V1 (mig 041); source: LIS_INGEST_V1 — только чтение, ставит сервер
     write: { insert: { roles: ['admin','lab'], columns: ['visit_service_id','parameter','value','numeric_value','unit','reference_range','flag','notes','entered_by','ref_low','ref_high'] },
              update: { roles: ['admin','lab'], columns: ['parameter','value','numeric_value','unit','reference_range','flag','notes','verified_by','verified_at','ref_low','ref_high'] },
              delete: { roles: ['admin'] } },
@@ -267,9 +295,12 @@ export const REGISTRY = {
   // columns are JSON blobs. rooms embed = the doctor's cabinet
   // (users:doctor_id(rooms(name, floors(name))) in the queue).
   users:     { read:{roles:SHELL_READERS, columns:['id','username','full_name','role','is_active','active','extra_roles',
-                'phone','email','specialty','is_doctor','doctor_category','salary_type','salary_fixed','salary_percent',
+                'phone','email','specialty','is_doctor','doctor_category','salary_type','salary_fixed','salary_currency','salary_percent',
                 'service_rates','referral_rates','kpi_links','license_expiry_date','room_id',
-                'working_hours','scheduling_mode']},   // SCHED_V1 — the wizard's slot engine
+                'working_hours','scheduling_mode'],   // SCHED_V1 — the wizard's slot engine
+                // PAY_TERMS_GUARD_V1 — деньги сотрудника видят admin и finance, остальные — только свои.
+                guard: { salary_type: PAY_TERMS, salary_fixed: PAY_TERMS, salary_currency: PAY_TERMS, salary_percent: PAY_TERMS,
+                         referral_rates: PAY_TERMS, kpi_links: PAY_TERMS, service_rates: PAY_RATES } },
                write:{insert:{roles:[]},update:{roles:[]},delete:{roles:[]}},
                filters:['id','role','is_active','active','is_doctor'],
                json:['service_rates','referral_rates','kpi_links'],
@@ -434,7 +465,7 @@ export const REGISTRY = {
   },
   // Signed encounter snapshots + document archive. service-workspace.js, docs-archive.js.
   visit_documents: {
-    read:  { roles: ALL_STAFF, columns: ['id','title','file_name','file_path','file_size','content_type','doc_type',
+    read:  { roles: MEDICAL_READERS, columns: ['id','title','file_name','file_path','file_size','content_type','doc_type',
              'visit_id','visit_service_id','patient_id','body','created_by','created_at'] },
     write: { insert: { roles: ['admin','registrar','doctor','nurse'], columns: ['title','file_name','file_path','file_size',
                'content_type','doc_type','visit_id','visit_service_id','patient_id','body','created_by'] },
@@ -458,7 +489,7 @@ export const REGISTRY = {
   },
   // Chronic conditions / structured medcard. data.js, service-workspace.js.
   patient_conditions: {
-    read:  { roles: ALL_STAFF, columns: ['id','patient_id','code','label','since_date','resolved_date','status',
+    read:  { roles: MEDICAL_READERS, columns: ['id','patient_id','code','label','since_date','resolved_date','status',
              'severity','note','created_at'] },
     write: { insert: { roles: ['admin','registrar','doctor','nurse'], columns: ['patient_id','code','label','since_date',
                'resolved_date','status','severity','note'] },
@@ -542,7 +573,10 @@ export const REGISTRY = {
              'ward_id','quantity','unit_price','total','status','notes','billable','performed_at','invoice_item_id','created_at'] },
     write: { insert: { roles: ['admin','registrar','doctor','nurse','cashier'], columns: ['admission_id','service_id',
                'clinic_item_id','doctor_id','bed_id','ward_id','quantity','unit_price','total','status','notes','billable','performed_at'] },
-             update: { roles: ['admin','registrar','doctor','nurse','cashier'], columns: ['status','billable','notes','invoice_item_id'] },
+             // ADMISSION_BILLED_LINK_V1 — invoice_item_id ("already billed") is NOT here: only the
+             // billing RPCs write it (create_invoice_for_admission, «Из счёта»). Open, a cleared link
+             // billed the line twice and a borrowed one made billing skip it.
+             update: { roles: ['admin','registrar','doctor','nurse','cashier'], columns: ['status','billable','notes'] },
              delete: { roles: ['admin','registrar','doctor','nurse'] } },   // unbilled lines are removed from the bed detail list
     filters: ['id','admission_id','service_id','invoice_item_id','performed_at'],
     embed:   { services: { table:'services', fk:'service_id',     columns:['id','name','price'] },
@@ -946,6 +980,16 @@ const asRoles = (role) => (Array.isArray(role) ? role : [role]);
 export function canRead(t, role) { const e = REGISTRY[t]; return !!e && asRoles(role).some((r) => e.read.roles.includes(r)); }
 export function canWrite(t, op, role) { const e = REGISTRY[t]; return !!e && !!e.write[op] && asRoles(role).some((r) => e.write[op].roles.includes(r)); }
 export function readableColumns(t) { return REGISTRY[t] ? [...REGISTRY[t].read.columns] : []; }
+// COLUMN_GUARD_V1 — правило закрытой колонки (см. MEDICAL_COLUMN / PAY_TERMS выше) или null.
+export function columnGuard(t, col) {
+  const g = REGISTRY[t] && REGISTRY[t].read.guard;
+  return g && Object.prototype.hasOwnProperty.call(g, col) ? g[col] : null;
+}
+// Видит ли колонку целиком (во всех строках) читатель с этими ролями.
+export function canSeeColumn(t, col, role) {
+  const g = columnGuard(t, col);
+  return !g || asRoles(role).some((r) => g.roles.includes(r));
+}
 export function writableColumns(t, op) { const e = REGISTRY[t]; return e && e.write[op] ? [...e.write[op].columns] : []; }
 export function filterAllowed(t, col) { return !!REGISTRY[t] && REGISTRY[t].filters.includes(col); }
 export function jsonColumns(t) { return (REGISTRY[t] && REGISTRY[t].json) ? [...REGISTRY[t].json] : []; }

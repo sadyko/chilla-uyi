@@ -10,7 +10,7 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast } from '../ui.js';
-import { hashPassword } from '../auth.js?v=admdoc3';
+import { hashPassword } from '../auth.js?v=fin2';
 import { gw } from '../gateway.js';
 import { isBranchRestricted, getAvailableBranchIds, soleBranchId } from '../branch-context.js?v=bc3';   // EMP_BRANCH_SCOPE_V1; soleBranchId: SOLE_BRANCH_V1
 import { canEdit } from '../permissions.js';   // ROLE_DELEGATION_V1

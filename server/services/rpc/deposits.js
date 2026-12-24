@@ -19,6 +19,10 @@
 
 import { hasAnyRole } from '../roles.js';
 import { ensureOpenShift } from './cashier.js';
+import { categoryIdByCode } from '../finance/ledger.js';   // FIN_SHIFT_V1 — статья строки ящика
+import { today } from '../domain/day.js';                   // CASH_DEPOSIT_V1 — курс дня
+import { rateFor } from './fx-rates.js';
+import { USD_MAX, usdValue } from '../../../public/js/shared/fx.js';
 
 export class RpcError extends Error {
   constructor(msg, status = 400) {
@@ -117,16 +121,24 @@ function bookDepositInvoice(db, dep, user, shiftId, { method, usd = null, rate =
 // принятый (received) депозит со своим номером и счётом, способ 'usd'.
 // Вызывается ВНУТРИ транзакции оплаты (billing.js), поэтому своей не открывает.
 export function receiveDollarDeposit(db, { patientId, branchId, amount, usd, rate, note }, user, shiftId) {
+  return receiveDeposit(db, { patientId, branchId, amount, method: 'usd', usd, rate, note }, user, shiftId);
+}
+
+// CASH_DEPOSIT_V1 — принятый (received) депозит, сразу со счётом DEP-… и оплатой
+// в смене shiftId: деньги уже в руках того, кто его записывает. Одна запись на
+// долларовый остаток оплаты (receiveDollarDeposit) и на депозит из окна кассы.
+// Своей транзакции не открывает.
+function receiveDeposit(db, { patientId, branchId, amount, method, usd = null, rate = null, note }, user, shiftId) {
   const who = String(user.full_name || user.username || '');
   const depId = db.prepare(`
     INSERT INTO patient_deposits
       (deposit_number, patient_id, branch_id, amount, method, status, notes,
        created_by, created_by_name, received_by, received_by_name, received_at)
-    VALUES (?, ?, ?, ?, 'usd', 'received', ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))`)
-    .run(nextDepositNumber(db), patientId, branchId || null, round2(amount), String(note || '').slice(0, 500),
+    VALUES (?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))`)
+    .run(nextDepositNumber(db), patientId, branchId || null, round2(amount), method, String(note || '').slice(0, 500),
          user.id, who, user.id, who).lastInsertRowid;
   const dep = db.prepare('SELECT * FROM patient_deposits WHERE id = ?').get(depId);
-  bookDepositInvoice(db, dep, user, shiftId, { method: 'usd', usd, rate });
+  bookDepositInvoice(db, dep, user, shiftId, { method, usd, rate });
   return db.prepare('SELECT * FROM patient_deposits WHERE id = ?').get(depId);
 }
 
@@ -286,11 +298,14 @@ export function refundDeposit(db, args, user) {
       // invoice_id, а деньги вошли в ящик строкой cash_movements. Возвращаем
       // тем же способом, каким принимали, иначе деньги ушли бы из кассы, а
       // остаток ящика остался бы прежним — и смена не сошлась бы на пересчёте.
+      // FIN_SHIFT_V1 — статья «Депозиты пациентов»: сверка смены проводит строку
+      // под ней; текст article остаётся — его читает предыдущая версия.
       db.prepare(`
-        INSERT INTO cash_movements (shift_id, kind, amount, article, note, created_by)
-        VALUES (?, 'out', ?, ?, ?, ?)`)
+        INSERT INTO cash_movements (shift_id, kind, amount, article, note, created_by, category_id)
+        VALUES (?, 'out', ?, ?, ?, ?, ?)`)
         .run(shift.id, amount, 'Возврат депозита ' + (dep.deposit_number || ('#' + dep.id)),
-             'Возврат предоплаты (депозит принят до перехода на счета)', user.id);
+             'Возврат предоплаты (депозит принят до перехода на счета)', user.id,
+             categoryIdByCode(db, 'patient_deposits'));
     }
 
     return { deposit: db.prepare('SELECT * FROM patient_deposits WHERE id = ?').get(dep.id) };
@@ -329,4 +344,141 @@ export function depositBalance(db, args, user) {
     else if (d.status === 'spent') balance -= Number(d.amount || 0);
   }
   return { balance: round2(Math.max(0, balance)), rows };
+}
+
+// ---- CASH_DEPOSIT_V1 — депозит из окна кассы ------------------------------------------
+//
+// «Внести» → «Депозит пациента». Пациент необязателен:
+//   • выбран — принятый депозит со счётом DEP-… и оплатой в открытой смене кассира:
+//     те же записи, что create_deposit + accept_deposit, одним шагом. Доллары — тем
+//     же путём, что остаток долларовой оплаты (способ 'usd'), по курсу дня. Строки
+//     ящика нет: деньги в ящике уже считает платёж (DEPOSIT_REVENUE_V1);
+//   • не выбран — внесение в ящик под системной статьёй «Депозит без пациента»
+//     (миграция 119): ящик его считает, выручкой оно не становится;
+//   • потом «Прикрепить к пациенту» — депозит, счёт и оплата в смене того, кто
+//     прикрепил, и изъятие той же суммы под «Депозит прикреплён к пациенту»: ящик
+//     этой смены не меняется, а деньги становятся выручкой один раз — в день
+//     прикрепления. Само внесение помечается (attached_deposit_id).
+// Роли — те же, что у «Внести» (SHIFT_ROLES в cashier.js: admin, cashier).
+
+const NO_RATE = 'Нет курса доллара — депозит в долларах не принять. Курс вписывают в «Финансы → Курс доллара».';
+const NOT_UNASSIGNED = 'Депозит без пациента не найден — обновите список.';
+const ALREADY_ATTACHED = 'Депозит уже прикреплён к пациенту.';
+
+// Сумма и валюта — по правилам «Внести»: сумы до двух знаков, доллары — целые купюры.
+function cashDepositAmount(a) {
+  const currency = a.currency === undefined || a.currency === null ? 'UZS' : a.currency;
+  if (currency !== 'UZS' && currency !== 'USD') throw new RpcError('Неизвестная валюта: ' + currency, 400);
+  const raw = a.amount;
+  if (currency === 'USD') {
+    // Как прислали, до округления: 10.004 не должно стать $10.
+    if (!Number.isInteger(raw) || raw < 1 || raw > USD_MAX) throw new RpcError('Доллары — целое число от 1 до 100 000.', 400);
+    return { currency, amount: raw };
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw > MAX_MONEY || !(round2(raw) > 0)) {
+    throw new RpcError('Укажите сумму больше нуля.', 400);
+  }
+  return { currency, amount: round2(raw) };
+}
+
+function patientOf(db, id) {
+  const p = isPositiveInt(id) ? db.prepare('SELECT id, branch_id FROM patients WHERE id = ?').get(id) : null;
+  if (!p) throw new RpcError('Пациент не найден.', 400);
+  return p;
+}
+
+// Курс доллара на день (последний не позже, как у оплаты); нет — отказ.
+function dollarRate(db, ...days) {
+  for (const day of days) {
+    const r = rateFor(db, day);
+    if (r) return r.buy;
+  }
+  throw new RpcError(NO_RATE, 400);
+}
+
+function bookCashDeposit(db, { patient, currency, amount, rate, note }, user, shiftId) {
+  const base = { patientId: patient.id, branchId: patient.branch_id, note };
+  return currency === 'USD'
+    ? receiveDeposit(db, { ...base, amount: usdValue(amount, rate), method: 'usd', usd: amount, rate }, user, shiftId)
+    : receiveDeposit(db, { ...base, amount, method: 'cash' }, user, shiftId);
+}
+
+// Строка ящика под системной статьёй. В article — её имя сейчас: его читает 1.2.0.
+function systemMovement(db, { shiftId, kind, amount, currency, code, note, depositId = null }, user) {
+  const categoryId = categoryIdByCode(db, code);
+  const name = db.prepare('SELECT name FROM fin_categories WHERE id = ?').get(categoryId).name;
+  const id = db.prepare(`
+    INSERT INTO cash_movements (shift_id, kind, amount, article, note, created_by, currency, category_id, attached_deposit_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(shiftId, kind, amount, name, note, user.id, currency, categoryId, depositId).lastInsertRowid;
+  return db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(id);
+}
+
+/** cash_deposit {amount, currency?, note?, patient_id?} — «Внести» → «Депозит пациента». */
+export function cashDeposit(db, args, user) {
+  requireRole(user, ACCEPT_ROLES);
+  const a = args || {};
+  const { currency, amount } = cashDepositAmount(a);
+  const note = typeof a.note === 'string' ? a.note.slice(0, 500) : '';
+  const noPatient = a.patient_id === undefined || a.patient_id === null || a.patient_id === '';
+
+  return db.transaction(() => {
+    const patient = noPatient ? null : patientOf(db, a.patient_id);
+    // Без пациента доллары лежат в ящике долларами: курс понадобится при прикреплении.
+    const rate = patient && currency === 'USD' ? dollarRate(db, today(db)) : null;
+    const shift = ensureOpenShift(db, user);
+    if (!patient) {
+      return { movement: systemMovement(db, { shiftId: shift.id, kind: 'in', amount, currency, code: 'deposit_unassigned', note }, user) };
+    }
+    const deposit = bookCashDeposit(db, { patient, currency, amount, rate, note }, user, shift.id);
+    return { deposit, invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(deposit.invoice_id) };
+  })();
+}
+
+/** cash_deposit_attach {movement_id, patient_id} — прикрепить депозит без пациента. */
+export function cashDepositAttach(db, args, user) {
+  requireRole(user, ACCEPT_ROLES);
+  const a = args || {};
+
+  return db.transaction(() => {
+    const m = isPositiveInt(a.movement_id) ? db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(a.movement_id) : null;
+    if (!m || m.kind !== 'in' || m.category_id !== categoryIdByCode(db, 'deposit_unassigned')) {
+      throw new RpcError(NOT_UNASSIGNED, 400);
+    }
+    if (m.attached_deposit_id != null) throw new RpcError(ALREADY_ATTACHED, 409);
+    const patient = patientOf(db, a.patient_id);
+    const currency = m.currency === 'USD' ? 'USD' : 'UZS';
+    const amount = round2(Number(m.amount) || 0);
+    // Курс у внесения не хранится: берём курс дня, когда деньги приняли (тот, что
+    // записала бы оплата в тот день), а нет его — сегодняшний.
+    const rate = currency === 'USD'
+      ? dollarRate(db, db.prepare("SELECT date(?, 'localtime') d").get(m.created_at).d, today(db))
+      : null;
+    const shift = ensureOpenShift(db, user);
+    const deposit = bookCashDeposit(db, { patient, currency, amount, rate, note: m.note || '' }, user, shift.id);
+    // Пометка — с условием «ещё не прикреплено»: второе окно или двойной щелчок
+    // получат 409, и транзакция откатит их депозит, а не запишет второй.
+    const mark = db.prepare('UPDATE cash_movements SET attached_deposit_id = ? WHERE id = ? AND attached_deposit_id IS NULL')
+      .run(deposit.id, m.id);
+    if (mark.changes !== 1) throw new RpcError(ALREADY_ATTACHED, 409);
+    // Оплата депозита уже легла в ящик этой смены — изъятие той же суммы и валюты
+    // возвращает ящик к прежнему: эти деньги внесены раньше, внесением без пациента.
+    const movement = systemMovement(db, {
+      shiftId: shift.id, kind: 'out', amount, currency, code: 'deposit_attached',
+      note: deposit.deposit_number + (m.note ? ' — ' + m.note : ''), depositId: deposit.id,
+    }, user);
+    return { deposit, invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(deposit.invoice_id), movement };
+  })();
+}
+
+/** cash_deposits_unassigned {} — не прикреплённые депозиты без пациента, все смены, свежие сверху. */
+export function cashDepositsUnassigned(db, _args, user) {
+  requireRole(user, ACCEPT_ROLES);
+  const rows = db.prepare(`
+    SELECT m.id, m.shift_id, m.amount, m.currency, m.note, m.created_at, m.created_by,
+           COALESCE(u.full_name, u.username, '') AS author
+      FROM cash_movements m LEFT JOIN users u ON u.id = m.created_by
+     WHERE m.category_id = ? AND m.kind = 'in' AND m.attached_deposit_id IS NULL
+     ORDER BY m.created_at DESC, m.id DESC LIMIT 300`).all(categoryIdByCode(db, 'deposit_unassigned'));
+  return { rows };
 }
