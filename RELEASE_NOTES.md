@@ -1,7 +1,7 @@
-Dollar payments and the dollar rate.
+The «Финансист» role, «Финансы» and the dollar rate in the cashier window.
 
-- Pay in dollars: «Доллары» in the pay window. The cashier enters whole dollars and the rate; EasyMed counts the сум value and gives the excess back as сум change or puts it on the patient's deposit.
-- Till: dollars are counted on their own («Доллары в кассе»). «Внести» and «Изъять» work in сум or $. The X-report shows the dollar lines.
-- Rate: Settings → «Курс доллара». It is read from Orient Finans Bank (ofb.uz) every hour from 08:00 to 20:00 until the day's rate is in. A rate entered by hand always wins. Reading can be switched off there.
-- Reports: «$» and «Курс» columns in the cashier report, and a new report «Касса за месяц» (money in and out per day, in сум and in $). The Telegram day report shows dollars.
-- Fixed: a deposit could be refunded after it had already been spent on services.
+- New role «Финансист» (Employees → role). It sees the Dashboard, «Финансы» and the money reports in «Отчёты» (with the patient's name, card number and phone, like the cashier). It does not see medical records.
+- The Dashboard is now only for the administrator and the «Финансист». Other roles no longer have it.
+- The dollar rate moved from Settings to «Финансы» → «Курс доллара», and to a «Курс доллара» button in the cashier's shift bar. It shows today's rate and every day of the month; ‹ › go through the months. A day without its own rate shows the rate carried over and from which day.
+- Only the administrator and the «Финансист» can enter a rate, refresh it from ofb.uz or switch the reading off. The cashier sees the rate.
+- Fixed: report requests are checked more strictly.
