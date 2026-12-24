@@ -8,16 +8,20 @@
 //
 // Правило одно, то же, что в браузере (permissions.js): админ видит всё; остальным
 // отчёты открывает раздел «Отчёты» (reports-hub) из «Настройки → Роли», любой
-// уровень, с учётом дополнительных ролей. Дашборд требует раздел «Дашборд»; денег
-// на нём нет, пока не выданы и «Отчёты».
+// уровень, с учётом дополнительных ролей.
+//
+// FIN_ROLE_V1 — дашборд видят только администратор и финансист (FIN_ROLES, с учётом
+// дополнительных ролей). Это постоянное правило, а не раздел из «Настройки → Роли»:
+// старый ключ 'dashboard' в строке роли ничего не открывает. Деньги на дашборде
+// по-прежнему привязаны к «Отчётам»: финансист, у которого их забрали, видит сводку
+// без денег.
 //
 // Замок стоит на входе RPC (index.js), а не внутри расчётов: ежедневная сводка в
 // Telegram и тесты зовут расчёты напрямую и не должны о нём знать.
-import { canViewSection, hasAnyRole } from '../roles.js';
+import { canViewSection, hasAnyRole, FIN_ROLES } from '../roles.js';
 import { dashboardSummary } from './dashboard.js';
 
 export const REPORTS_SECTION = 'reports-hub';
-export const DASHBOARD_SECTION = 'dashboard';
 
 class AccessError extends Error {
   constructor(msg) { super(msg); this.status = 403; }
@@ -76,7 +80,7 @@ export function withoutMoney(d) {
 }
 
 export function dashboardForUser(db, args, user) {
-  if (!isAdmin(user) && !canViewSection(db, user, DASHBOARD_SECTION)) {
+  if (!hasAnyRole(user, FIN_ROLES)) {   // FIN_ROLE_V1
     throw new AccessError('Раздел «Дашборд» вам не выдан.');
   }
   const d = dashboardSummary(db, args, user);

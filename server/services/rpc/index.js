@@ -42,7 +42,7 @@ import { salesKpiReport } from './sales-kpi.js';   // SALES_KPI_V1 — KPI ме�
 import { fundCaseDelete, fundCaseRestore, fundCaseDeletedList } from './fund-case-delete.js';   // FUND_CASE_DELETE_V1
 import { medrepBoard, medrepAssignDoctor, medrepDoctorActivity, medrepDoctorDetail, medrepInternalReferrals, medrepDoctorStatement } from './medreps.js';   // MEDREPS_V1
 import { partnerBotGet, partnerBotSave, partnerBotTest, partnerBotLinkRevoke } from './partner-bot.js';   // TELEGRAM_PARTNER_BOT_V1
-import { fxRateFor, fxRatesList, fxRateSet, fxFetchNow, fxSettingsSave } from './fx-rates.js';   // FX_RATE_V1
+import { fxRateFor, fxRatesList, fxRateSet, fxFetchNow, fxSettingsSave, fxRatesMonth } from './fx-rates.js';   // FX_RATE_V1, FX_DESK_V1
 
 export const RPC = {
   get_clinic_by_slug:       (db, args, user) => getClinicBySlug(db, args, user),
@@ -211,6 +211,7 @@ export const RPC = {
   fx_rate_set:                    (db, args, user) => fxRateSet(db, args, user),
   fx_fetch_now:                   (db, args, user) => fxFetchNow(db, args, user),
   fx_settings_save:               (db, args, user) => fxSettingsSave(db, args, user),
+  fx_rates_month:                 (db, args, user) => fxRatesMonth(db, args, user),   // FX_DESK_V1 — окно «Курс доллара»
 
   // TELEGRAM_BOT_V1 — раздел «Telegram-бот» в настройках: токен, режимы
   // выдачи, проверка связи. Только admin; сам токен наружу не отдаётся.

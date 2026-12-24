@@ -163,9 +163,7 @@ const GROUPS = [
             { label: 'Компании-плательщики',       desc: 'Страховые, корпоративные и государственные плательщики', icon: 'Coins', live: true, action: () => openSection('payers') },
             { label: 'Страховые полисы',           desc: 'Программы покрытия и % покрытия по плательщикам', icon: 'Doc',   live: true, action: () => openSection('payer_policies') },
             { label: 'Провайдеры онлайн-платежей', desc: 'Payme, Click, Uzum — комиссии клиники', icon: 'Coins', live: true, action: () => openSection('payment_providers') },
-            // FX_RATE_V1 — курс доллара OFB для оплаты в долларах и отчётов кассы.
-            { label: 'Курс доллара', desc: 'Курс OFB для оплаты в долларах и отчётов кассы', icon: 'Coins', live: true, adminOnly: true,
-              action: () => import('./fx-settings.js?v=fx1').then((m) => m.openFxSettings()) },
+            // FX_DESK_V1 — «Курс доллара» переехал в «Финансы» и в шапку кассы (fx-window.js).
         ],
     },
     // MEDREPS_V1 — группа «Направления» («Список источников», «Категории
@@ -1212,6 +1210,7 @@ const ROLE_LIST = [
     { key: 'callcenter', label: 'Колл-центр' },   // CALLCENTER_ROLE_V1
     { key: 'medrep',    label: 'Медпредставитель' },   // MEDREP_ROLE_V1
     { key: 'fund_manager', label: 'Менеджер по фондам' },   // FUND_CASES_V1
+    { key: 'finance',   label: 'Финансист' },   // FIN_ROLE_V1
 ];
 const ROLE_LEVELS = [['viewer', 'View'], ['editor', 'Edit'], ['admin', 'Full']];
 const roleLabel = (key) => (ROLE_LIST.find(r => r.key === key) || { label: key }).label;
@@ -1237,7 +1236,9 @@ async function renderRolesEditor(container) {
         h('div', { class: 'card', style: { marginBottom: '14px', padding: '11px 14px', display: 'flex', gap: '10px', alignItems: 'flex-start' } },
             h('span', { style: { color: 'var(--ink-400)', flex: '0 0 16px', marginTop: '1px' } }, Icon('Help', { size: 15 })),
             h('div', { class: 'muted', style: { fontSize: '12px', lineHeight: '1.5' } },
-                'This controls the sidebar and edit/delete buttons each role sees. Data access is also enforced on the server by the base role — so this is a UI-access layer on top of that, not the only lock.'),
+                'This controls the sidebar and edit/delete buttons each role sees. Data access is also enforced on the server by the base role — so this is a UI-access layer on top of that, not the only lock.',
+                // FIN_ROLE_V1 — эти два экрана открывает роль, а не галочка ниже.
+                h('div', { style: { marginTop: '4px' } }, 'Дашборд и «Финансы» видят только администратор и финансист — их здесь не выдают.')),
         ),
         h('div', { style: { marginBottom: '14px' } }, roleBtns),
         matrixWrap,

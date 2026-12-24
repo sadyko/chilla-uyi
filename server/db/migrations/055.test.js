@@ -48,6 +48,19 @@ const NON_NAV_GATES = {
   website: /navId === 'website-settings'\) return _effective\.has\('website'\)/,
 };
 
+// FIN_ROLE_V1 — «Дашборд» и «Финансы» не выдаются в «Настройки → Роли»
+// намеренно: их открывает постоянное правило (админ и финансист). Прощаем их
+// тесту ниже, только пока само правило стоит первой строкой обеих проверок
+// permissions.js — то есть пока роль их действительно не открывает. Правило
+// живёт в finAllowed() (оно же знает о предпросмотре роли, setPreviewRole), и
+// finAllowed() обязан спрашивать hasFinRole, а не строку роли.
+const FIN_GATE = [
+  /const FIN_MODULES = new Set\(\['dashboard', 'finance'\]\);/,
+  /export function finAllowed\(\) \{\s*return hasFinRole\(/,
+  /export function isModuleAllowed\(navId\) \{\s*if \(FIN_MODULES\.has\(navId\)\) return finAllowed\(\);/,
+  /export function isRouteAllowed\(view\) \{\s*if \(FIN_MODULES\.has\(view\)\) return finAllowed\(\);/,
+];
+
 test('every grantable key is a real gate — no key the UI offers is dead', () => {
   const nav = new Set(navIds());
   const adminSrc = read('public/js/admin.js');
@@ -101,6 +114,8 @@ test('every sidebar module can be granted to a role', () => {
     // сюда — нужно явно отказать роли в permissions.js, то есть принять
     // решение осознанно и в том месте, где оно действует.
     if (new RegExp("view === '" + id + "'\\)\\s*return false;").test(permSrc)) return false;
+    // FIN_ROLE_V1 — см. FIN_GATE выше.
+    if (id === 'dashboard' || id === 'finance') return !FIN_GATE.every((re) => re.test(permSrc));
     return true;
   });
   assert.deepEqual(ungrantable, [], 'sidebar modules with no way to grant them:\n' + ungrantable.join('\n'));
@@ -184,6 +199,7 @@ test('each role can reach its core screen', () => {
     lab:       ['labs'],
     nurse:     ['procedures'],
     inventory: ['inventory'],
+    finance:   ['reports-hub'],   // FIN_ROLE_V1 — «Финансы» и «Дашборд» открывает роль, не строка
   };
   const missing = [];
   for (const [role, keys] of Object.entries(need)) {

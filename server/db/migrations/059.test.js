@@ -29,9 +29,10 @@ test('059 seeds the callcenter role with the CRM section', () => {
 test('059 does not widen any other role', () => {
   const db = freshDb();
   // The seeded grants of migration 013 must survive untouched — this migration
-  // adds a role, it does not re-cut anyone else's access.
+  // adds a role, it does not re-cut anyone else's access. ('dashboard' left the
+  // row in migration 115: FIN_ROLE_V1 gives it to admin and finance only.)
   const inv = JSON.parse(db.prepare("SELECT permissions FROM role_permissions WHERE role='inventory'").get().permissions);
-  assert.deepEqual(inv.sections.sort(), ['dashboard', 'inventory', 'reports-hub']);
+  assert.deepEqual(inv.sections.sort(), ['inventory', 'reports-hub']);
   db.close();
 });
 

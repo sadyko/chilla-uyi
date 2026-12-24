@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
-import { reportsOverview, runReport, ownerReport } from './reports.js';
+import { reportsOverview, runReport, ownerReport, RpcError } from './reports.js';
 
 function seed() {
   const db = openDb(':memory:'); migrate(db);
@@ -371,5 +371,28 @@ test('гонорар врача следует за днём оплаты вме
   const { db } = seedRu();
   const c = runReport(db, { kind: 'doctor_salaries', from: '2026-08-05', to: '2026-08-05' }, user);
   assert.equal(c.rows.length, 1, 'INV-1 оплачен 05.08 — врач в отчёте за этот день');
+  db.close();
+});
+
+// Вид отчёта ищется только среди собственных ключей REPORTS_RU / REPORTS, как в
+// getRpc. Раньше простое obj[kind] находило имена из Object.prototype:
+// run_report {kind:'constructor'} вызывал Object(db) и отдавал описание
+// подключения к базе вместе с путём к файлу, 'valueOf', '__proto__' и подобные
+// падали с 500, а массив ['constructor'] приводился к той же строке.
+test('run_report: встроенные имена и вид не строкой — 400, ничего не отдаётся', () => {
+  const { db } = seed();
+  for (const kind of ['constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty', ['constructor']]) {
+    const label = JSON.stringify(kind);
+    let out, err;
+    try { out = runReport(db, { kind, from: FROM, to: TO }, user); } catch (e) { err = e; }
+    assert.equal(out, undefined, label + ': отчёт не должен ничего вернуть');
+    assert.ok(err instanceof RpcError, label + ': ждали RpcError, получили ' + err);
+    assert.equal(err.status, 400, label);
+    for (const leak of [db.name, 'memory', 'Database']) {
+      assert.equal(String(err.message).includes(leak), false, label + ': в сообщении «' + leak + '»: ' + err.message);
+    }
+  }
+  const pay = runReport(db, { kind: 'payments', from: FROM, to: TO }, user);
+  assert.equal(pay.rows.length, 1, 'настоящий вид отчёта работает как раньше');
   db.close();
 });

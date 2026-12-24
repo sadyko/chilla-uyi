@@ -9,8 +9,9 @@
 //   * null  → full access (super admin, no role, or a role with no
 //             permissions configured yet — we never lock someone out of a
 //             freshly-created, unconfigured role).
-//   * Set   → the role is restricted to exactly these keys. Every module,
-//             including Dashboard, is gated by the role. admin.js lands a
+//   * Set   → the role is restricted to exactly these keys. Every module is
+//             gated by the role, except «Дашборд» and «Финансы» (FIN_ROLE_V1:
+//             admin and finance only, see hasFinRole). admin.js lands a
 //             restricted user on their first allowed module.
 //
 // admin.js reads isModuleAllowed()/isRouteAllowed() synchronously when it
@@ -38,8 +39,9 @@ import { SECTIONS } from './sections.js?v=noikpu1';
 // Both editors and the guard test (server/db/migrations/055.test.js) read this
 // one list, so the three cannot drift apart again.
 export const NAV_MODULES = [
+    // FIN_ROLE_V1 — «Дашборд» и «Финансы» здесь нет: их не выдают, их открывает
+    // hasFinRole (ниже).
     { group: 'Overview', items: [
-        { key: 'dashboard',   label: 'Дашборд', desc: 'Сводка по клинике за день' },
         { key: 'reports-hub', label: 'Отчёты',  desc: 'Отчёты за период и выгрузка в Excel' },
     ] },
     { group: 'Клинические', items: [
@@ -79,11 +81,43 @@ export const NAV_MODULES = [
 // Flat set of the canonical keys — used by the guard test and by both editors.
 export const NAV_MODULE_KEYS = NAV_MODULES.flatMap(g => g.items.map(i => i.key));
 
+// FIN_ROLE_V1 — «Дашборд» и «Финансы» открыты только администратору и финансисту,
+// с учётом дополнительных ролей. Это постоянное правило, а не раздел из
+// «Настройки → Роли»: поэтому их нет в NAV_MODULES, а старый ключ 'dashboard' в
+// строке роли ничего не открывает. Сервер держит ту же пару
+// (server/services/roles.js FIN_ROLES) и отвечает 403 остальным.
+export const FIN_ROLES = ['admin', 'finance'];
+const FIN_MODULES = new Set(['dashboard', 'finance']);
+
+export function hasFinRole(user) {
+    if (!user) return false;
+    const extra = Array.isArray(user.extra_roles) ? user.extra_roles : [];
+    return [user.role, ...extra].some((r) => FIN_ROLES.includes(r));
+}
+
+// Вошедший сотрудник — тот же объект, что читают scopedDoctorId() и соседи.
+function currentActor() {
+    return (typeof window !== 'undefined' && window.easymed && window.easymed.state && window.easymed.state.user) || null;
+}
+
+// FIN_ROLE_V1 — «Смотреть как роль» (admin.js applyPreview). Пока идёт
+// предпросмотр, постоянное правило отвечает за роль из предпросмотра, а не за
+// вошедшего: иначе администратор, глядящий «как кассир», видел бы «Дашборд» и
+// «Финансы». null — предпросмотра нет. Только показ: сервер решает по себе.
+let _previewRole = null;
+export function setPreviewRole(key) { _previewRole = key || null; }
+
+// Постоянное правило «Дашборда» и «Финансов» — первая строка isModuleAllowed и
+// isRouteAllowed; им же окно курса решает, показывать ли правку (fx-window.js).
+export function finAllowed() {
+    return hasFinRole(_previewRole ? { role: _previewRole, extra_roles: [] } : currentActor());
+}
+
 const MODULE_GROUPS = NAV_MODULES;
 
-// Modules that bypass role gating entirely. Empty: every module (Dashboard
-// included) is controlled by the role's permission list. A restricted user
-// lands on their first allowed module (see admin.js firstAllowedView()).
+// Modules that bypass role gating entirely. Every other module is controlled by
+// the role's permission list, except «Дашборд» and «Финансы» (FIN_MODULES). A
+// restricted user lands on their first allowed module (admin.js firstAllowedView()).
 const ALWAYS_ALLOWED = new Set(['specialties']);  // specialties: global read-only reference; viewable by any role, add is super-admin-gated (SPECIALTIES_VIEW_V1)
 
 // ---------------------------------------------------------------------------
@@ -267,6 +301,7 @@ export function patientTabCanEdit(tab, need) {
 // Is a top-level sidebar module visible? The Settings module is special: it
 // shows when the role can reach the Settings home OR any single sub-section.
 export function isModuleAllowed(navId) {
+    if (FIN_MODULES.has(navId)) return finAllowed();   // FIN_ROLE_V1
     if (_effective == null) return true;
     if (ALWAYS_ALLOWED.has(navId)) return true;
     if (navId === 'settings') {
@@ -345,6 +380,7 @@ export function isModuleAllowed(navId) {
 // nav item (patient-card → patients, service-workspace → consultation,
 // settings:<key> → that exact key, report:<key> → reports).
 export function isRouteAllowed(view) {
+    if (FIN_MODULES.has(view)) return finAllowed();   // FIN_ROLE_V1
     if (_effective == null) return true;
     if (!view) return true;
     if (ALWAYS_ALLOWED.has(view)) return true;

@@ -4,6 +4,17 @@
 // is its WRITE grants (the CRM pair plus the patient card it registers), not a
 // bespoke read surface.
 const ALL_STAFF = ['admin','registrar','doctor','cashier','lab','nurse','inventory','callcenter','fund_manager'];   // FUND_CASES_V1 — форма регистрации читает справочники
+// FIN_ROLE_V1 — финансист в ALL_STAFF НЕ входит: таблицы пациентов через /api/db
+// ему закрыты. Он читает только то, что оболочка (admin.js и её помощники) грузит
+// у любого вошедшего: users и role_permissions (права), doc_settings, doc_branding
+// и companies (шапка клиники), user_branches и branches (филиалы, фильтр отчётов).
+// ФИО, карту (МРН) и телефон пациента он видит только в денежных отчётах «Отчётов»,
+// как кассир: счета и долги, детализация «Зарплаты врачей» (doctor_salary_detail),
+// детализация направлений (referral_detail), строки выручки (total_revenue) —
+// решение владельца, 2026-12-24. Медицинские данные и списки пациентов и визитов
+// закрыты: старые выборки run_report (visits, patients, …) отдаются только тому,
+// кто читает их таблицы здесь (reports.js runReport).
+const SHELL_READERS = [...ALL_STAFF, 'finance'];
 
 export const REGISTRY = {
   // CRM_V1 (mig 044) — журнал обращений; конверсия в пациента выставляет
@@ -222,7 +233,7 @@ export const REGISTRY = {
     filters: ['id','shift_id','kind'],
     embed:   {},
   },
-  branches: { read:{roles:ALL_STAFF, columns:['id','name','phone','address','is_24_7','working_hours','active']},
+  branches: { read:{roles:SHELL_READERS, columns:['id','name','phone','address','is_24_7','working_hours','active']},
               write:{ insert:{roles:['admin'],columns:['name','phone','address','license_number','is_24_7','working_hours']},
                       update:{roles:['admin'],columns:['name','phone','address','license_number','is_24_7','working_hours','active']},
                       delete:{roles:[]} },
@@ -255,7 +266,7 @@ export const REGISTRY = {
   // easymed's `.eq('active', true)` filters work unchanged; the rates/KPI
   // columns are JSON blobs. rooms embed = the doctor's cabinet
   // (users:doctor_id(rooms(name, floors(name))) in the queue).
-  users:     { read:{roles:ALL_STAFF, columns:['id','username','full_name','role','is_active','active','extra_roles',
+  users:     { read:{roles:SHELL_READERS, columns:['id','username','full_name','role','is_active','active','extra_roles',
                 'phone','email','specialty','is_doctor','doctor_category','salary_type','salary_fixed','salary_percent',
                 'service_rates','referral_rates','kpi_links','license_expiry_date','room_id',
                 'working_hours','scheduling_mode']},   // SCHED_V1 — the wizard's slot engine
@@ -284,7 +295,7 @@ export const REGISTRY = {
   // компании для договора с пациентом. Читают их только сотрудники после входа;
   // get_clinic_by_slug (до входа) их не отдаёт.
   doc_settings: {
-    read:  { roles: ALL_STAFF, columns: ['id','clinic_name','address','phone','email','license','logo_data_url','accent_color','paper_size','show_watermark','footer_note','legal_note','updated_at',
+    read:  { roles: SHELL_READERS, columns: ['id','clinic_name','address','phone','email','license','logo_data_url','accent_color','paper_size','show_watermark','footer_note','legal_note','updated_at',
                                          'legal_name','tax_id','bank_account','bank_name','bank_code','director','director_genitive'] },
     write: { insert: { roles: [] },
              update: { roles: ['admin'], columns: ['clinic_name','address','phone','email','license','logo_data_url','accent_color','paper_size','show_watermark','footer_note','legal_note',
@@ -298,7 +309,7 @@ export const REGISTRY = {
   // company_id — allow-listed here so it survives the tenancy no-op and can serve as
   // the upsert conflict target (ON CONFLICT (company_id)).
   doc_branding: {
-    read:  { roles: ALL_STAFF, columns: ['id','company_id','settings','updated_at'] },
+    read:  { roles: SHELL_READERS, columns: ['id','company_id','settings','updated_at'] },
     write: { insert: { roles: ['admin'], columns: ['company_id','settings','updated_at'] },
              update: { roles: ['admin'], columns: ['company_id','settings','updated_at'] },
              delete: { roles: [] } },
@@ -400,7 +411,7 @@ export const REGISTRY = {
     filters:['id','active','doctor_id','service_id'],
     embed:{ users:{table:'users',fk:'doctor_id',columns:['id','full_name']}, services:{table:'services',fk:'service_id',columns:['id','name']} } },
   role_permissions: {
-    read:  { roles: ALL_STAFF, columns: ['id','role','permissions','updated_at'] },
+    read:  { roles: SHELL_READERS, columns: ['id','role','permissions','updated_at'] },
     write: { insert: { roles: ['admin'], columns: ['role','permissions'] },
              update: { roles: ['admin'], columns: ['permissions'] },
              delete: { roles: [] } },
@@ -661,7 +672,7 @@ export const REGISTRY = {
   // User ↔ branch assignment junction. branch-context.js (selects `branches` embed),
   // employee-editor.js/cashier-shifts.js/consultation-types.js. Staff management → admin.
   user_branches: {
-    read:  { roles: ALL_STAFF, columns: ['id','user_id','branch_id','created_at'] },
+    read:  { roles: SHELL_READERS, columns: ['id','user_id','branch_id','created_at'] },
     write: { insert: { roles: ['admin'], columns: ['user_id','branch_id'] },
              update: { roles: ['admin'], columns: ['user_id','branch_id'] },
              delete: { roles: ['admin'] } },   // save = delete this user's rows, re-insert the ticked set
@@ -707,7 +718,7 @@ export const REGISTRY = {
   },
   // Clinic company / legal entity. sections.js "Companies", cash-shifts-store.js. Admin config.
   companies: {
-    read:  { roles: ALL_STAFF, columns: ['id','name','legal_name','tax_id','license_number','director','phone',
+    read:  { roles: SHELL_READERS, columns: ['id','name','legal_name','tax_id','license_number','director','phone',
              'email','website','logo_url','address','active','created_at'] },
     write: { insert: { roles: ['admin'], columns: ['name','legal_name','tax_id','license_number','director','phone',
                'email','website','logo_url','address','active'] },

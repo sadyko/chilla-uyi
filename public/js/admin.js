@@ -12,6 +12,7 @@ import {
     isModuleAllowed, isRouteAllowed,
     setFullAccess, setEffectiveFromRole, setEffectiveFromRoles, currentRoleLabel,
     scopedProviderId,
+    setPreviewRole,   // FIN_ROLE_V1 — «Дашборд»/«Финансы» в предпросмотре роли
 } from './admin/permissions.js';
 // NAV_VISIBILITY_V1 — разделы, выключенные клиникой (не права, а нужность).
 import { loadNavVisibility, isNavHidden, setNavCatalog } from './admin/nav-visibility.js?v=navvis1';
@@ -33,6 +34,7 @@ import { renderBranchPicker } from './admin/branch-picker.js';
 import { loadDocBrandingAsync } from './admin/views/doc-settings.js?v=sep04cut';   // DOC_SETTINGS_UNIFY_V1
 
 import { renderDashboard }    from './admin/views/dashboard.js?v=dash4';
+import { renderFinance }      from './admin/views/finance.js?v=fin1';   // FIN_ROLE_V1 — «Финансы»
 import { renderPublicSite }   from './admin/views/public-site.js?v=pub6';   // PUBLIC_SITE_V1
 import { renderPatients }     from './admin/views/patients.js?v=tabletnav1';
 import { renderVisits }       from './admin/views/visits.js?v=tabletnav1';   // VISITS_V1 — money-free scheduling
@@ -156,7 +158,10 @@ const NAV = [
     // по сохранённой ссылке страница должна открываться, а не отдавать «не
     // найдено» тому, кто её забукмарчил.
     { section: 'Analytics' },
+    // FIN_ROLE_V1 — «Дашборд» и «Финансы» видят только администратор и финансист
+    // (permissions.js hasFinRole), а не тот, кому раздел выдан в «Настройки → Роли».
     { id: 'dashboard', label: 'Dashboard', icon: 'Dashboard' },
+    { id: 'finance', label: 'Финансы', icon: 'Trend' },   // FIN_ROLE_V1
     { id: 'reports-hub', label: 'Reports', icon: 'Chart' },   // REPORTS_HUB_V1
     // SALES_KPI_V1 — «KPI менеджеров»: свой пункт меню, но гейтится тем же
     // ключом, что и «Отчёты» ('reports-hub' — permissions.js аксессует
@@ -184,6 +189,7 @@ const navCounts = {
 
 const CRUMBS = {
     dashboard:     ['Insights', 'Dashboard'],
+    finance:       ['Insights', 'Финансы'],   // FIN_ROLE_V1
     patients:      ['Clinical', 'Patients'],
     'doctor-room': ['Clinical', "Doctor's room"],   // DOCTOR_ROOM_V1
     crm:           ['Operations', 'CRM · Заявки'],   // CRM_IN_OPERATIONS_V1
@@ -862,6 +868,7 @@ async function renderViewInner(viewRoot, viewName, ctx) {
     try {
         switch (state.view) {
             case 'dashboard':     return void await renderDashboard(viewRoot, ctx);
+            case 'finance':       return void await renderFinance(viewRoot, ctx);   // FIN_ROLE_V1
             case 'public-site':   return void await renderPublicSite(viewRoot, ctx);   // PUBLIC_SITE_V1
             case 'patients':      return void await renderPatients(viewRoot, ctx);
             case 'visits':        return void await renderVisits(viewRoot, ctx);   // VISITS_V1
@@ -1139,8 +1146,12 @@ async function loadNavCounts() {
     try {
         const navCid = (window.CLINIC && window.CLINIC.id) || null;
         const scopeCid = (q) => navCid ? q.eq('company_id', navCid) : q;   // M1 — badge counts must match their clinic-scoped lists (RLS-bypass roles)
-        const pRes = await scopeCid(supabase.from('patients').select('id', { count: 'exact', head: true }).eq('active', true));
-        if (!pRes.error) navCounts.patients = pRes.count ?? 0;
+        // FIN_ROLE_V1 — финансисту таблица пациентов закрыта: без проверки он
+        // получал бы 403 каждые 20 секунд фонового опроса.
+        if (isModuleAllowed('patients')) {
+            const pRes = await scopeCid(supabase.from('patients').select('id', { count: 'exact', head: true }).eq('active', true));
+            if (!pRes.error) navCounts.patients = pRes.count ?? 0;
+        }
     } catch (e) {
         console.warn('[nav counts]', e.message);
     }
@@ -1703,13 +1714,28 @@ async function loadRolesForPreview() {
     rolesCache = data || [];
 }
 
+// FIN_ROLE_V1 — «Дашборд» и «Финансы» открывает роль, а не строка разделов, и в
+// предпросмотре правило должно отвечать за предпросматриваемую роль
+// (permissions.js setPreviewRole). Ключа роли в строке `roles` нет, только имя:
+// две роли правила узнаём по имени, остальным передаём имя как есть — правило
+// их не пускает, как не пустило бы кассира или врача.
+// Работает только при is_super_admin: переключатель рисуется лишь супер-админу, а
+// этот сервер is_super_admin не присылает — в этой сборке путь не выполняется.
+// Поведение оставлено для сборки, где флаг есть.
+const PREVIEW_FIN_KEYS = { admin: 'admin', 'администратор': 'admin', finance: 'finance', 'финансист': 'finance' };
+function previewRoleKey(role) {
+    const name = String((role && role.name) || '').trim().toLowerCase();
+    return PREVIEW_FIN_KEYS[name] || name || 'role';
+}
+
 function applyPreview(roleId, { persist = true } = {}) {
     if (!roleId) {
         setFullAccess('Super Admin');
+        setPreviewRole(null);   // FIN_ROLE_V1 — предпросмотр кончился: решает сам вошедший
     } else {
         const role = rolesCache.find(r => r.id === roleId);
-        if (role) setEffectiveFromRole(role);
-        else      setFullAccess('Super Admin');
+        if (role) { setEffectiveFromRole(role); setPreviewRole(previewRoleKey(role)); }   // FIN_ROLE_V1
+        else      { setFullAccess('Super Admin'); setPreviewRole(null); }
     }
     if (persist) {
         try { roleId ? localStorage.setItem(PREVIEW_KEY, roleId) : localStorage.removeItem(PREVIEW_KEY); } catch {}
@@ -1906,7 +1932,7 @@ async function applyActorPermissions(actor) {
         // their queue. Its absence was invisible because the key the Roles editor
         // wrote (`doctor-room`) is not a gate either.
         setEffectiveFromRole({ name: 'Doctor', permissions: {
-            sections: ['patients', 'consultation', 'labs', 'dashboard', 'patient-documents'],
+            sections: ['patients', 'consultation', 'labs', 'patient-documents'],   // FIN_ROLE_V1 — без «Дашборда»
             levels: { patients: 'editor', consultation: 'editor', labs: 'editor', 'patient-documents': 'editor' },
         } });
     } else {
@@ -2609,7 +2635,10 @@ function startApp() {
     // Load roles (for the super-admin "View as" switcher) then render the
     // footer account controls (switcher + logout). loadRolesForPreview fails
     // soft, so the .then always runs and the logout button always appears.
-    loadRolesForPreview().then(renderAccountControls);
+    // FIN_ROLE_V1 — роли читает только супер-админ: переключатель только у него,
+    // а таблица roles открыта лишь ALL_STAFF — финансист (и медпред) получали бы
+    // 403 от /api/db на каждом старте. Кнопки аккаунта рисуются всем.
+    (state.user && state.user.is_super_admin ? loadRolesForPreview() : Promise.resolve()).then(renderAccountControls);
 }
 
 function applyTopbarLang() {

@@ -58,7 +58,7 @@ const PROCUREMENT_CATEGORY_MAP = {
 // STAFF_IMPORT_V1 — mirrors server/services/roles.js VALID_ROLES and the
 // STAFF_TYPES list in server/routes/users.js. Both are validated server-side;
 // these copies only drive the template's Excel dropdowns and the hints.
-const VALID_ROLE_KEYS = ['admin', 'registrar', 'doctor', 'cashier', 'lab', 'nurse', 'inventory', 'callcenter', 'medrep', 'fund_manager'];   // MEDREP_ROLE_V1, FUND_CASES_V1
+const VALID_ROLE_KEYS = ['admin', 'registrar', 'doctor', 'cashier', 'lab', 'nurse', 'inventory', 'callcenter', 'medrep', 'fund_manager', 'finance'];   // MEDREP_ROLE_V1, FUND_CASES_V1, FIN_ROLE_V1
 const STAFF_TYPE_KEYS = ['doctor', 'admin_staff', 'mid_low'];
 
 // Employee writes go through the admin-only REST routes, not /api/db.

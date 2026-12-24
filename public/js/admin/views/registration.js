@@ -80,7 +80,7 @@ function paint(container, onNavigate) {
             title: 'Создать пациента',
             subtitle: 'Создание или редактирование карты пациента и запись на первый приём',
             right: [
-                h('button', { class: 'btn btn-danger', onclick: () => onNavigate('dashboard') }, 'Отмена'),
+                h('button', { class: 'btn btn-danger', onclick: () => onNavigate('patients') }, 'Отмена'),   // FIN_ROLE_V1 — дашборд регистратору закрыт
             ],
         }),
         // Ширина колонок и перенос правой колонки вниз на узком экране — в CSS

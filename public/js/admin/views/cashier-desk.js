@@ -30,6 +30,7 @@ import { performersByItem, ticketByItemFrom, groupItemsByTicket, groupTotal, tic
 // сервером, который тот же предел проверяет ещё раз (billing.js).
 import { clampWalletAmount, walletCap } from '../../shared/payment-methods.js?v=wc1';
 import { parseRate, parseUsd, usdValue, payPlan, formatUsd, formatRate, usdPaymentsNote } from '../../shared/fx.js?v=fx1';   // USD_PAY_V1
+import { openFxWindow } from './fx-window.js?v=fxw1';   // FX_DESK_V1 — тот же адрес, что у «Финансы»: один модуль, не два
 
 const METHOD_RU = { cash: 'Наличные', card: 'Карта', transfer: 'Перевод', acquiring: 'Эквайринг', usd: 'Доллары' };   // USD_PAY_V1
 // DEPOSIT_METHOD_BY_CASHIER_V1 — у ДЕПОЗИТА три способа, а не четыре: их берут
@@ -364,6 +365,8 @@ function shiftBanner(root, summary) {
             bannerBtn(state.day ? dayRu(state.day) : 'Другой день', 'Calendar', () => dayPickerModal(root)),
             bannerBtn('Внутренний отчёт', 'Print', () => printShiftReport(true)),
             bannerBtn('X-отчёт', 'Doc', () => xReportModal()),
+            // FX_DESK_V1 — курс доллара на сегодня и за месяц; кассир только смотрит.
+            bannerBtn('Курс доллара', 'Coins', () => openFxWindow()),
             bannerBtn('Внести', 'Plus', () => moveModal(root, 'in')),
             bannerBtn('Изъять', 'ArrowUp', () => moveModal(root, 'out')),
             // SHIFT_AUTO_V2 — смена закрывается сама в полночь; ручной кнопки нет
@@ -2294,6 +2297,7 @@ export const __test_payModal = payModal;   // USD_PAY_V1
 export const __test_usdNote = usdPayNote;
 export const __test_state = state;
 export const __test_kpiTiles = kpiTiles;   // USD_PAY_V1
+export const __test_shiftBanner = shiftBanner;   // FX_DESK_V1
 export const __test_moveModal = moveModal;
 export const __test_xReportModal = xReportModal;
 export const __test_printReportDoc = printReportDoc;

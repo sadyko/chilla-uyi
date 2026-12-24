@@ -20,8 +20,9 @@ and error reasons to the owner's Telegram. It sends no clinic data. Since
 2026-12-23 (the owner's decision) `server/services/fx/` also reads one public page,
 Orient Finans Bank's exchange rates (`ofb.uz`), for the dollar rate used by dollar
 payments and the cashier reports. It sends nothing about the clinic. It can be
-switched off in Settings → Курс доллара or with `FX_FETCH=0`; tests may never
-reach the network (`scripts/test-safe-ports.mjs` refuses any non-loopback fetch).
+switched off in Финансы → Курс доллара (admin and finance only) or with
+`FX_FETCH=0`; tests may never reach the network (`scripts/test-safe-ports.mjs`
+refuses any non-loopback fetch).
 Never commit tokens, keys or patient data: the repo is public.
 
 ## Current status

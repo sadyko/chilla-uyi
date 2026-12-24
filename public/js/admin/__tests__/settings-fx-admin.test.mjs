@@ -1,5 +1,5 @@
-// FX_RATE_V1 — пункт «Курс доллара» в Настройках виден только администратору:
-// остальным сервер ответил бы по-английски «Your role is not allowed…».
+// FX_DESK_V1 — пункта «Курс доллара» в Настройках больше нет ни у кого: окно
+// курса живёт в «Финансы → Курс доллара» и в шапке кассы (fx-window.js).
 // Заглушка DOM — как в pay-modal-usd.test.mjs.
 
 import { test } from 'node:test';
@@ -67,14 +67,10 @@ async function hubFor(user) {
     return textOf(root);
 }
 
-test('администратор видит «Курс доллара»', async () => {
-    assert.match(await hubFor({ id: 1, role: 'admin' }), /Курс доллара/);
-});
-test('админ по дополнительной роли тоже', async () => {
-    assert.match(await hubFor({ id: 2, role: 'cashier', extra_roles: ['admin'] }), /Курс доллара/);
-});
-test('кассир и остальные пункт не видят, прочие пункты группы на месте', async () => {
-    const t = await hubFor({ id: 3, role: 'cashier' });
-    assert.ok(!/Курс доллара/.test(t));
-    assert.match(t, /Провайдеры онлайн-платежей/);
+test('в Настройках «Курса доллара» нет — ни у администратора, ни у кассира', async () => {
+    for (const user of [{ id: 1, role: 'admin' }, { id: 2, role: 'cashier', extra_roles: ['admin'] }, { id: 3, role: 'finance' }, { id: 4, role: 'cashier' }]) {
+        const t = await hubFor(user);
+        assert.ok(!/Курс доллара/.test(t), user.role + ': пункт должен уйти');
+        assert.match(t, /Провайдеры онлайн-платежей/, 'прочие пункты группы на месте');
+    }
 });

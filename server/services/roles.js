@@ -11,7 +11,19 @@
 // порядком, а не чтобы открыть ему таблицы.
 // FUND_CASES_V1 — 'fund_manager' — менеджер по фондам: ведёт случаи пациентов,
 // чьё лечение оплачивает фонд (раздел «Фонды»).
-export const VALID_ROLES = ['admin', 'registrar', 'doctor', 'cashier', 'lab', 'nurse', 'inventory', 'callcenter', 'medrep', 'fund_manager'];
+// FIN_ROLE_V1 — 'finance' — «Финансист»: курс доллара, деньги клиники, отчёты.
+// Как и medrep, НЕ входит в ALL_STAFF (schema-registry.js): таблиц пациентов
+// через /api/db не читает, только то, что оболочка программы грузит при входе.
+// В «Отчётах» видит ФИО, карту (МРН) и телефон пациента там же, где кассир: счета
+// и долги, детализация «Зарплаты врачей» (doctor_salary_detail), детализация
+// направлений (referral_detail) и строки выручки (total_revenue) — решение
+// владельца, 2026-12-24. Медицинские данные и списки пациентов и визитов закрыты.
+export const VALID_ROLES = ['admin', 'registrar', 'doctor', 'cashier', 'lab', 'nurse', 'inventory', 'callcenter', 'medrep', 'fund_manager', 'finance'];
+
+// FIN_ROLE_V1 — кому открыты «Финансы» и «Дашборд». Это постоянное правило, а
+// не раздел из «Настройки → Роли»: проверка hasAnyRole(user, FIN_ROLES) считает
+// и дополнительные роли. Браузер держит ту же пару (permissions.js FIN_ROLES).
+export const FIN_ROLES = ['admin', 'finance'];
 
 // MULTI_ROLE_SERVER_V1 — every role a request may be authorised by: the primary
 // role plus «Дополнительные роли» (users.extra_roles, admin-only to set). The

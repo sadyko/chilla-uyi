@@ -12,6 +12,8 @@ import { outstandingWhere } from '../domain/money.js';
 // модуль чистый (без DOM и без node-встроенных), поэтому грузится в обоих.
 import { formatMethods } from '../../../public/js/shared/payment-methods.js';
 import { INFLOW_SQL } from '../../../public/js/shared/payment-methods.js';   // DEPOSIT_REVENUE_V1
+import { canRead } from '../../db/schema-registry.js';   // FIN_ROLE_V1 — старые выборки только тем, кто читает их таблицы
+import { effectiveRoles } from '../roles.js';
 
 export class RpcError extends Error {
   constructor(msg, status = 400) {
@@ -104,8 +106,17 @@ export function reportsOverview(db, args, _user) {
 // месяцами. Они остаются на дне выставления, то есть ровно там, где и были.
 const REVENUE_DATE = `COALESCE(i.paid_at, i.created_at)`;
 
+// FIN_ROLE_V1 — старые виды run_report — голые выборки из таблиц: список визитов
+// (дата, пациент, врач, тип, статус), список карт пациентов, платежи, счета…
+// «Отчёты» сами по себе их не открывают: runReport отдаёт вид только тому, кто
+// прочёл бы каждую его таблицу (tables — все таблицы его SQL) сам через /api/db —
+// та же проверка canRead по основной и доп. ролям, что в query-compiler.js.
+// Роли ALL_STAFF читают их все и ничего не теряют. Финансист «Отчёты» имеет, а
+// таблиц пациентов не читает: ФИО, МРН и телефон он видит только в денежных
+// отчётах REPORTS_RU (решение владельца, 2026-12-24). Вид без tables закрыт всем.
 const REPORTS = {
   payments: {
+    tables: ['payments', 'invoices', 'patients', 'users'],
     columns: ['Date', 'Patient', 'Invoice', 'Amount', 'Method', 'Cashier'],
     sql: `
       SELECT ${localDate('p.paid_at')} AS date,
@@ -124,6 +135,7 @@ const REPORTS = {
     row: (r) => [r.date, r.patient, r.invoice, round2(r.amount), r.method, r.cashier || ''],
   },
   invoices: {
+    tables: ['invoices', 'patients'],
     columns: ['Invoice #', 'Date', 'Patient', 'Total', 'Paid', 'Balance', 'Status'],
     sql: `
       SELECT i.invoice_number AS invoice_number,
@@ -141,6 +153,7 @@ const REPORTS = {
     row: (r) => [r.invoice_number, r.date, r.patient, round2(r.total), round2(r.paid), round2(r.balance), r.status],
   },
   services: {
+    tables: ['invoice_items', 'invoices', 'services'],
     columns: ['Service', 'Qty', 'Revenue'],
     sql: `
       SELECT s.name AS service,
@@ -156,6 +169,7 @@ const REPORTS = {
     row: (r) => [r.service, r.qty, round2(r.revenue)],
   },
   visits: {
+    tables: ['visits', 'patients', 'users'],
     columns: ['Date', 'Patient', 'Doctor', 'Type', 'Status'],
     sql: `
       SELECT ${localDate('v.visit_date')} AS date,
@@ -172,6 +186,7 @@ const REPORTS = {
     row: (r) => [r.date, r.patient, r.doctor || '', r.type, r.status],
   },
   patients: {
+    tables: ['patients'],
     columns: ['MRN', 'Name', 'Gender', 'Registered'],
     sql: `
       SELECT mrn, full_name, gender, ${localDate('created_at')} AS registered
@@ -182,6 +197,7 @@ const REPORTS = {
     row: (r) => [r.mrn, r.full_name, r.gender, r.registered],
   },
   stock_movements: {
+    tables: ['stock_movements', 'products'],
     columns: ['Date', 'Product', 'Type', 'Qty', 'Unit cost'],
     sql: `
       SELECT ${localDate('sm.created_at')} AS date,
@@ -1109,9 +1125,13 @@ export function ownerReport(db, args, _user) {
   };
 }
 
-export function runReport(db, args, _user) {
+export function runReport(db, args, user) {
   const kind = args && args.kind;
-  const ru = REPORTS_RU[kind];
+  // Вид — строка, и ищется только среди своих ключей (как getRpc): obj[kind]
+  // находил имена из Object.prototype — 'constructor' вызывал Object(db) и отдавал
+  // описание подключения к базе, а массив ['constructor'] приводился к той же строке.
+  if (typeof kind !== 'string') throw new RpcError('Неизвестный вид отчёта.', 400);
+  const ru = Object.hasOwn(REPORTS_RU, kind) ? REPORTS_RU[kind] : undefined;
   if (ru) {
     // DOCTOR_SALARY_DETAIL_V1 — отдаём отчёт как есть, а не пересобираем из
     // columns/rows. Раньше здесь оставались только эти два поля, и всё
@@ -1119,9 +1139,14 @@ export function runReport(db, args, _user) {
     // молча терялось по дороге к браузеру.
     return { kind, ...ru(db, args) };
   }
-  const report = REPORTS[kind];
+  const report = Object.hasOwn(REPORTS, kind) ? REPORTS[kind] : undefined;
   if (!report) {
     throw new RpcError('unknown report kind: ' + kind, 400);
+  }
+  // FIN_ROLE_V1 — выборку из таблиц получает только тот, кто читает их сам (см. REPORTS).
+  const roles = effectiveRoles(user);
+  if (!Array.isArray(report.tables) || report.tables.some((t) => !canRead(t, roles))) {
+    throw new RpcError('Раздел «Отчёты» вам не выдан.', 403);
   }
   const { from, to } = resolveRange(db, args);
 

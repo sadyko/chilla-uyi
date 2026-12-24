@@ -22,6 +22,7 @@ const ROLES = [
     ['callcenter', 'Колл-центр'],   // CALLCENTER_ROLE_V1
     ['medrep', 'Медпредставитель'],   // MEDREP_ROLE_V1
     ['fund_manager', 'Менеджер по фондам'],   // FUND_CASES_V1
+    ['finance', 'Финансист'],   // FIN_ROLE_V1
     ['admin', 'Администратор'],
 ];
 const STAFF_TYPES = [['doctor', 'Врачи'], ['admin_staff', 'Административный персонал'], ['mid_low', 'Средний и младший персонал']];

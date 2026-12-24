@@ -20,8 +20,8 @@ function walk(dir, out = []) {
 }
 
 const WATCHED = ['admin/views/cashier-desk.js', 'admin/views/reports-hub.js', 'admin/views/settings-hub.js',
-  'admin/views/fx-settings.js', 'admin/views/receipt-print.js', 'admin/views/patient-card.js',
-  'admin/views/medreps.js', 'shared/fx.js'];
+  'admin/views/fx-window.js', 'admin/views/receipt-print.js', 'admin/views/patient-card.js',
+  'admin/views/medreps.js', 'shared/fx.js'];   // FX_DESK_V1 — fx-window.js: касса и «Финансы» под одним адресом
 // shared/payment-methods.js сюда не входит: reports-export.js давно держит его под pm1, а касса под wc1 —
 // это прежняя двойная загрузка, ветка долларов её не трогает (метки не меняем, чтобы не двигать адреса порознь).
 

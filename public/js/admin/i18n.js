@@ -38,6 +38,7 @@ const I18N = {
                 marketing:    'Marketing',
                 callcenter:   'Call center',
                 dashboard:    'Dashboard',
+                finance:      'Finance',   // FIN_ROLE_V1
                 reports:      'Reports',
                 settings:     'Settings',
                 requests:     'Requests',
@@ -119,6 +120,7 @@ const I18N = {
                 marketing:    'Маркетинг',
                 callcenter:   'Колл-центр',
                 dashboard:    'Дашборд',
+                finance:      'Финансы',   // FIN_ROLE_V1
                 reports:      'Отчёты',
                 settings:     'Настройки',
                 requests:     'Заявки',
@@ -201,6 +203,7 @@ const I18N = {
                 marketing:    'Marketing',
                 callcenter:   'Call-markaz',
                 dashboard:    'Boshqaruv paneli',
+                finance:      'Moliya',   // FIN_ROLE_V1
                 reports:      'Hisobotlar',
                 settings:     'Sozlamalar',
                 requests:     'Arizalar',

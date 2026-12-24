@@ -69,7 +69,7 @@ test('fx_rate_for: любой сотрудник, stale когда курс не
   assert.throws(() => fxRateFor(db, {}, null), (e) => e.status === 401);
 });
 
-test('fx_rate_set: только админ, ручной курс, не в будущем', () => {
+test('fx_rate_set: только админ и финансист, ручной курс, не в будущем', () => {
   const db = fresh();
   const t = today(db);
   assert.throws(() => fxRateSet(db, { day: t, buy: 12000 }, CASHIER), (e) => e.status === 403);
@@ -80,7 +80,7 @@ test('fx_rate_set: только админ, ручной курс, не в бу�
   assert.throws(() => fxRateSet(db, { day: t, buy: 50 }, ADMIN), /Курс/);
 });
 
-test('fx_rates_list и fx_settings_save: только админ', () => {
+test('fx_rates_list и fx_settings_save: только админ и финансист', () => {
   const db = fresh();
   put(db, '2000-01-03', 12000);
   assert.throws(() => fxRatesList(db, {}, CASHIER), (e) => e.status === 403);
