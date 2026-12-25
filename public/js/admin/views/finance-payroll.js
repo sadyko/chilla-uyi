@@ -17,7 +17,7 @@
 // только суммы этой строки и итоги: поле, в котором человек пишет, не трогается.
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, field } from '../ui.js';
-import { tr } from '../i18n.js';
+import { tr, serverText } from '../i18n.js';
 import { formatRate, formatUsd } from '../../shared/fx.js?v=fx1';   // тот же адрес, что у кассы
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
@@ -60,19 +60,9 @@ const selectOf = (opts, value) => {
 };
 
 // Отказы сервера с подставленными именами: ключ словаря — шаблон, а не готовый текст.
-const SERVER_TEMPLATES = [
-    'Валюта оклада изменилась у: {names} — Премия и Удержание введены в старой валюте. Обнулите их и нажмите «Заполнить» снова.',
-];
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-export function serverText(msg) {
-    if (!msg) return msg;
-    for (const t of SERVER_TEMPLATES) {
-        const keys = (t.match(/\{\w+\}/g) || []).map((k) => k.slice(1, -1));
-        const m = String(msg).match(new RegExp('^' + t.split(/\{\w+\}/).map(escapeRe).join('(.+?)') + '$'));
-        if (m) return fmt(t, Object.fromEntries(keys.map((k, i) => [k, m[i + 1]])));
-    }
-    return tr(msg);
-}
+// EASYMED_REVIEW client-i18n-4 — список шаблонов теперь один на всё приложение
+// (SERVER_TEMPLATES в i18n.js): «Финансы», «Курс доллара» и касса берут тот же serverText.
+export { serverText };
 const errText = (e, fallback) => serverText((e && e.message) || fallback);
 
 /** Вкладка «Зарплата» в контейнере. Промис — когда первый месяц нарисован. */

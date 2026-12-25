@@ -15,12 +15,11 @@
 // нестандартными разделителями — и подсказала бы код, которого приём не видит.
 
 import { parseMessage } from '../../lis/hl7.js';
+import { LAB_DEVICE_ROLES, holdsAnyRole } from '../../../public/js/shared/lab-access.js';   // LAB_ACCESS_V1
 
 class RpcError extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
 }
-
-const ROLES = ['admin', 'lab'];
 
 // Сколько сообщений просматриваем. Коды повторяются из пробы в пробу, так что
 // несколько сотен последних описывают прибор полностью; читать всю историю ради
@@ -28,7 +27,9 @@ const ROLES = ['admin', 'lab'];
 const SCAN_LIMIT = 400;
 
 export function labDeviceCodes(db, args, user) {
-  if (!user || !ROLES.includes(user.role)) throw new RpcError('Доступ только лаборатории.', 403);
+  // Роли — вместе с дополнительными, как у lab_devices_list и у панелей: иначе
+  // совместитель с доп. ролью «lab» правит панели, а подсказка кодов у него пуста.
+  if (!holdsAnyRole(user, LAB_DEVICE_ROLES)) throw new RpcError('Доступ только лаборатории.', 403);
 
   const device = String((args && args.device) || '').trim();
   const rows = device

@@ -93,3 +93,58 @@ test('карточка врача одна на все страницы: гла�
     assert.match(dept, /doctor-card__actions/, 'кнопки есть и на странице отделения');
   } finally { server.close(); }
 });
+
+// EASYMED_REVIEW public-site-3 — сервер фильтровал ?q= и ?spec= и рисовал ТОЛЬКО
+// подходящие карточки, а живой фильтр (public/site/doctors.js) умеет лишь
+// прятать и показывать то, что уже на странице. После Enter в поиске, после
+// перезагрузки или по присланной ссылке с ?spec= чип «Все» показывал тот же
+// огрызок, а остальные чипы — «ничего не найдено». Теперь в разметке все
+// опубликованные врачи, а неподходящие лишь скрыты атрибутом hidden: без JS
+// вид тот же (CSS .doctor-card[hidden]), а скрипту есть что показать.
+function seedThreeDoctors(db) {
+  seedSite(db);
+  for (const [username, name, slug] of [['doc3', 'Каримова Нигора', 'karimova-nigora'],
+    ['doc4', 'Юсупов Бахтиёр', 'yusupov-bahtiyor']]) {
+    const id = db.prepare("INSERT INTO users (username, password_hash, full_name, role) VALUES (?, 'x', ?, 'doctor')")
+      .run(username, name).lastInsertRowid;
+    db.prepare('INSERT INTO website_doctors (user_id, published, slug, content) VALUES (?, 1, ?, ?)')
+      .run(id, slug, JSON.stringify({ ru: { name, specialty: 'Терапевт' } }));
+  }
+}
+
+const cardTags = (html) => html.match(/<div class="doctor-card"[^>]*>/g) || [];
+const shownSpecs = (html) => cardTags(html).filter((c) => !/\shidden(?=[\s>])/.test(c))
+  .map((c) => /data-spec="([^"]*)"/.exec(c)[1]);
+const noneShown = (html) => /data-doc-none(?![^>]*hidden)/.test(html);
+
+test('фильтр врачей: ?spec= и ?q= рисуют всех врачей, неподходящих — скрытыми', async () => {
+  const { server, base } = await startSite(seedThreeDoctors);
+  invalidateContentCache();
+  try {
+    const get = async (qs) => (await fetch(base + '/ru/doctors' + qs)).text();
+
+    const all = await get('');
+    assert.equal(cardTags(all).length, 3);
+    assert.deepEqual(shownSpecs(all).sort(), ['Кардиолог', 'Терапевт', 'Терапевт']);
+    assert.equal(noneShown(all), false);
+
+    const spec = await get('?spec=' + encodeURIComponent('Кардиолог'));
+    assert.equal(cardTags(spec).length, 3, '?spec=: все врачи в разметке — чипам «Все» и «Терапевт» есть что показать');
+    assert.deepEqual(shownSpecs(spec), ['Кардиолог'], '?spec=: видна только выбранная специальность');
+    assert.equal(noneShown(spec), false);
+
+    const q = await get('?q=' + encodeURIComponent('каримова'));
+    assert.equal(cardTags(q).length, 3, '?q=: после Enter в поиске все врачи остаются в разметке');
+    assert.deepEqual(shownSpecs(q), ['Терапевт'], '?q=: видна только найденная');
+    assert.ok(cardTags(q).some((c) => c.includes('data-search="каримова нигора терапевт"') && !/\shidden/.test(c)));
+
+    const both = await get('?spec=' + encodeURIComponent('Терапевт') + '&q=' + encodeURIComponent('юсуп'));
+    assert.equal(cardTags(both).length, 3);
+    assert.equal(shownSpecs(both).length, 1, 'специальность и поиск вместе');
+
+    const miss = await get('?q=' + encodeURIComponent('нет такого'));
+    assert.equal(cardTags(miss).length, 3, 'пустой результат тоже держит всех в разметке');
+    assert.deepEqual(shownSpecs(miss), [], 'ни одна карточка не видна');
+    assert.equal(noneShown(miss), true, 'блок «ничего не найдено» показан');
+  } finally { server.close(); }
+});

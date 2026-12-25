@@ -6,7 +6,7 @@
 // `remaining` and land as payments method 'gift_card' (notes 'gift:<id>').
 import { supabase } from '../../supabase.js';
 import { h, Icon, PageHead, toast, clear, fmtDate, initials, avColor } from '../ui.js';
-import { loadPatientsPaged, insertRow, currentUser } from '../data.js';
+import { loadPatientsPaged, insertRow, currentUser } from '../data.js?v=fin2';
 
 const KINDS = [
     ['promo_code',  'Промокод'],

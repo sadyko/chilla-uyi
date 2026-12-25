@@ -30,10 +30,10 @@ import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, StatusTag, fmtDateTime, field } from '../ui.js';
 // LAB_BLANK_ONE_TEMPLATE_V1 — печатаем шаблоном из «Настройки → Документы»,
 // тем же, что лаборатория, карта пациента и Telegram-бот.
-import { printableSheet } from './doc-settings.js?v=sep04cut';
+import { printableSheet } from './doc-settings.js?v=fin2';
 import { labFlagCell, labPosFor, fmtDMY, labSexRu, labRefLines, labRefText, matchResultsToAnalytes,
-         namedRangeCell, ageYears, labAccession, labIssueDates, labMaxDate } from './lab-doc.js?v=labshared1';
-import { analyteIndex, resolveAnalyte, analytesForService } from './lab-analyte-index.js?v=labshared1';
+         namedRangeCell, ageYears, labAccession, labIssueDates, labMaxDate } from './lab-doc.js?v=fin2';
+import { analyteIndex, resolveAnalyte, analytesForService } from './lab-analyte-index.js?v=fin2';
 
 const refs = { container: null, onNavigate: null, bodyEl: null, docsWrap: null };
 
@@ -604,6 +604,7 @@ function weekStart() {
 const feed = {
     from: '', to: '', types: new Set(), q: '',
     rows: [], total: 0, byType: [], nextOffset: 0, hasMore: false, loading: false,
+    pendingReset: false,
 };
 
 function feedCard() {
@@ -668,7 +669,10 @@ function paintFeedFilters() {
 function reloadFeed() { loadFeed({ reset: true }); }
 
 async function loadFeed({ reset = false } = {}) {
-    if (feed.loading) return;
+    // EASYMED_REVIEW clinical-documents-funds-5 — новый фильтр (период, тип, поиск),
+    // пришедший во время загрузки, не теряется: запрос повторяется, когда текущий
+    // закончится, а ответ по старому фильтру не рисуется.
+    if (feed.loading) { if (reset) feed.pendingReset = true; return; }
     feed.loading = true;
     if (reset) { feed.rows = []; feed.nextOffset = 0; clear(refs.feedList); }
 
@@ -684,9 +688,15 @@ async function loadFeed({ reset = false } = {}) {
         res = data;
     } catch (e) {
         feed.loading = false;
+        if (feed.pendingReset) { feed.pendingReset = false; return loadFeed({ reset: true }); }
         clear(refs.feedFoot);
         refs.feedFoot.appendChild(h('div', { class: 'empty', style: { padding: '20px' } }, e.message));
         return;
+    }
+    if (feed.pendingReset) {
+        feed.loading = false;
+        feed.pendingReset = false;
+        return loadFeed({ reset: true });
     }
 
     feed.rows = feed.rows.concat(res.rows || []);
@@ -728,7 +738,10 @@ function feedRow(r) {
         // Строка ведёт в архив пациента — там уже есть печать бланка и все его
         // прочие документы. Второй печатной кнопки заводить не станем: два
         // места, печатающие один документ, неизбежно разойдутся.
-        onclick: () => selectPatient({ id: r.patient_id, full_name: r.patient_name, mrn: r.mrn }),
+        // EASYMED_REVIEW clinical-documents-funds-4 — пол и дата рождения нужны бланкам
+        // архива (шапка, норма по полу и возрасту), как при выборе через поиск.
+        onclick: () => selectPatient({ id: r.patient_id, full_name: r.patient_name, mrn: r.mrn,
+            gender: r.gender, date_of_birth: r.date_of_birth }),
         style: {
             display: 'flex', alignItems: 'center', gap: '12px', width: '100%', textAlign: 'left',
             padding: '10px 16px', border: 'none', borderBottom: '1px solid var(--ink-50, #f1f4f5)',

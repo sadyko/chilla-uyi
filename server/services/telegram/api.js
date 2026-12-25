@@ -113,11 +113,16 @@ async function postMultipart(token, method, fd, { fetchImpl = globalThis.fetch, 
   return body.result;
 }
 
-export async function sendDocument(token, chatId, buffer, filename, { caption = '', fetchImpl = globalThis.fetch, timeoutMs = 120000 } = {}) {
+// EASYMED_REVIEW telegram-7 — reply_markup (кнопка со ссылкой под подписью)
+// передаётся дальше. Раньше его принимали молча и выбрасывали: у рассылки с
+// фото или PDF и коротким текстом кнопка пропадала у каждого получателя.
+// В multipart Telegram ждёт reply_markup строкой JSON, в JSON-вызове — объектом.
+export async function sendDocument(token, chatId, buffer, filename, { caption = '', reply_markup = null, fetchImpl = globalThis.fetch, timeoutMs = 120000 } = {}) {
   const fd = new FormData();
   fd.append('chat_id', String(chatId));
   fd.append('document', new Blob([buffer]), filename);
   if (caption) { fd.append('caption', caption); fd.append('parse_mode', 'HTML'); }
+  if (reply_markup) fd.append('reply_markup', JSON.stringify(reply_markup));
   return postMultipart(token, 'sendDocument', fd, { fetchImpl, timeoutMs }, 'файл');
 }
 
@@ -133,17 +138,19 @@ export async function sendDocument(token, chatId, buffer, filename, { caption = 
 // Подпись к картинке — максимум 1024 символа против 4096 у обычного
 // сообщения. Обрезать текст клиники мы не вправе, поэтому решение «подпись или
 // отдельным сообщением» принимает broadcast.js; здесь отправляем то, что дали.
-export async function sendPhoto(token, chatId, photo, { caption = '', filename = 'photo.jpg', fetchImpl = globalThis.fetch, timeoutMs = 120000 } = {}) {
+export async function sendPhoto(token, chatId, photo, { caption = '', filename = 'photo.jpg', reply_markup = null, fetchImpl = globalThis.fetch, timeoutMs = 120000 } = {}) {
   if (typeof photo === 'string') {
     return callApi(token, 'sendPhoto', {
       chat_id: chatId, photo,
       ...(caption ? { caption, parse_mode: 'HTML' } : {}),
+      ...(reply_markup ? { reply_markup } : {}),
     }, { fetchImpl, timeoutMs });
   }
   const fd = new FormData();
   fd.append('chat_id', String(chatId));
   fd.append('photo', new Blob([photo]), filename);
   if (caption) { fd.append('caption', caption); fd.append('parse_mode', 'HTML'); }
+  if (reply_markup) fd.append('reply_markup', JSON.stringify(reply_markup));
   return postMultipart(token, 'sendPhoto', fd, { fetchImpl, timeoutMs }, 'картинку');
 }
 

@@ -16,7 +16,7 @@ import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, PageHead } from '../ui.js';
 import { tr } from '../i18n.js';
 const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));   // строки с числами: ключ с {n}
-import { reportTotals } from './report-totals.js?v=rt1';   // REPORT_TOTALS_V1
+import { reportTotals } from './report-totals.js?v=fin2';   // REPORT_TOTALS_V1
 import { COVERAGE_OPTIONS, coverageArg } from './report-coverage.js';   // REPORT_COVERAGE_FILTER_V1
 import { formatUsd } from '../../shared/fx.js?v=fx1';   // USD_PAY_V1 — тот же адрес, что у кассы: один модуль
 
@@ -209,11 +209,12 @@ function ymd(date) {
     return `${y}-${m}-${d}`;
 }
 
-function presetRange(preset) {
-    const now = new Date();
+function presetRange(preset, now = new Date()) {
     const to = ymd(now);
     if (preset === 'today') return [to, to];
-    if (preset === 'week') { const d = new Date(now); d.setDate(d.getDate() - 7); return [ymd(d), to]; }
+    // REPORTS_WEEK_MONDAY_V1 — с понедельника, как CRM (CRM_PERIOD_WEEK_V1) и
+    // дашборд врача: «сегодня − 7» включительно давало 8 дней и два четверга.
+    if (preset === 'week') { const d = new Date(now); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return [ymd(d), to]; }
     // month (also the seed for «Произвольный»)
     return [ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to];
 }
@@ -638,7 +639,9 @@ async function openReportBuilder(rep) {
         referrals: {
             subtitle: 'Каждая услуга по этому направлению: к кому направлен пациент и сколько начислено',
             empty: 'За выбранный период направлений от этого источника нет.',
-            call: (key, args) => supabase.rpc('run_report', { kind: 'referral_detail', source: key, ...args }),
+            // EASYMED_REVIEW crm-marketing-medreps-6 — ключ строки — id источника, не имя:
+            // тёзки — разные врачи, и «Детали» одного не должны показывать пациентов другого.
+            call: (key, args) => supabase.rpc('run_report', { kind: 'referral_detail', source_id: key, ...args }),
         },
     };
 
@@ -1405,3 +1408,4 @@ function ccOperators(rows) {
 }
 
 export const __test_renderCashierReport = renderCashierReport;   // USD_PAY_V1
+export const __test_presetRange = presetRange;   // REPORTS_WEEK_MONDAY_V1

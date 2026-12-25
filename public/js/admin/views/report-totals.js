@@ -15,9 +15,12 @@
 // \b в JavaScript опирается на ASCII-класс \w, поэтому «\bгод\b» не совпадает
 // НИ С ЧЕМ в кириллице — граница слова здесь строится через \p{L} и флаг u.
 const edge = (w) => `(?<![\\p{L}])${w}(?![\\p{L}])`;
+// «Цена» — цена за единицу («Цена», «Цена за ед.», «Price»): сумма цен ничего не
+// значит, деньги — в соседней «Сумме».
 const NOT_SUMMABLE = new RegExp([
     '%', 'курс', 'процент', 'доля', 'ставка', 'средн', 'медиан', 'average', 'возраст', 'номер', 'дата', 'время', '№',
     edge('avg'), edge('rate'), edge('id'), edge('год'), edge('year'), edge('age'), edge('date'), edge('time'),
+    edge('цена'), edge('price'),
 ].join('|'), 'iu');
 
 export function isSummableHeader(label) {

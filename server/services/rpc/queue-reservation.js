@@ -159,7 +159,10 @@ export function checkInReserved(db, args, user) {
     // Опоздал, бронь сгорела — но пришёл: для колл-центра запись состоялась.
     markVisitArrived(db, row.visit_id);   // VISIT_ARRIVED_V1
     markCrmCame(db, row.patient_id, row.day);
-    return { materialized: false, number: tickets[0].number };
+    // EASYMED_REVIEW clinical-visits-queue-10 — операция (тип «Хирургия») талона
+    // не получает: issueQueueNumbers её пропускает и возвращает []. Приход
+    // всё равно состоялся — номер null, а не 500 с бронью, застрявшей в 'reserved'.
+    return { materialized: false, number: tickets[0] ? tickets[0].number : null };
   });
   return run();
 }

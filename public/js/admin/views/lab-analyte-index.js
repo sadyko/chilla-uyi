@@ -13,7 +13,7 @@
 // одинаково во всех четырёх.
 
 import { supabase } from '../../supabase.js';
-import { buildAnalyteIndex, resolveAnalyteWhy, nkName } from './lab-doc.js?v=labshared1';
+import { buildAnalyteIndex, resolveAnalyteWhy, nkName } from './lab-doc.js?v=fin2';
 
 const TTL_MS = 30000;
 let _idx = null;

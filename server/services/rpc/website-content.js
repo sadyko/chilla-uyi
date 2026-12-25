@@ -281,9 +281,15 @@ function upsertWithSlug(db, cfg, kind, row, content, contentJson, scalars, conte
   }
   const check = cfg.fkCheck(db, fkId);
   if (check === null) throw new RpcError('Связанная запись ЕРП не найдена.', 400);
-  if (check === false) throw new RpcError('Связанная запись ЕРП неактивна.', 400);
 
   const existing = db.prepare(`SELECT id FROM ${cfg.table} WHERE ${cfg.fkCol} = ?`).get(fkId);
+  // EASYMED_REVIEW website-admin-2 — неактивная запись ЕРП отказывает только там, где
+  // карточка выходит на сайт: новая карточка и явное published:1. Снять с сайта и
+  // поправить уже заведённую можно: отделение, врача или услугу выключают в ЕРП и
+  // после публикации, и галочка «На сайте» (bulkSaveVisibility) обязана их скрыть.
+  if (check === false && (!existing || publishedOverride === 1)) {
+    throw new RpcError('Связанная запись ЕРП неактивна.', 400);
+  }
   const patExpr = publishedOverride === undefined ? null : publishedAtSetClause(kind, publishedOverride);
 
   if (existing) {

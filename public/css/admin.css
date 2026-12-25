@@ -1016,8 +1016,11 @@ html[lang="en"] .modal-close::after { content: 'Close'; }
 html[lang="uz"] .modal-close::after { content: 'Yopish'; }
 .modal-close:hover { background: #b91c1c; color: #fff; }
 .modal-body { padding: 20px 22px; overflow-y: auto; display: grid; gap: 14px; }
+/* EASYMED_REVIEW client-styles-2 — flex-wrap: buttons are nowrap, so on a phone a
+   3-button footer (cashier «Оплата») pushed the first button off the left edge of
+   the fixed overlay. Wrapping only happens when the buttons do not fit. */
 .modal-foot {
-    display: flex; justify-content: flex-end; gap: 8px;
+    display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
     padding: 14px 22px; border-top: 1px solid var(--ink-100);
     background: var(--ink-25);
     border-bottom-left-radius: var(--r-lg);

@@ -130,3 +130,22 @@ test('default_lang вне langs (в обход RPC-валидации): нет �
     assert.equal(res2.headers.get('location'), '/ru/x', 'нет цикла: один редирект уводит на рабочий путь');
   } finally { server.close(); }
 });
+
+// EASYMED_REVIEW public-site-8 — выключенный язык в другом регистре (/EN/,
+// /En/doctors) уводил 302 на самого себя без конца: браузер показывал
+// ERR_TOO_MANY_REDIRECTS. Теперь — тот же редирект, что и у /en/.
+test('langs: выключенный язык в другом регистре редиректит на язык по умолчанию, а не на себя', async () => {
+  const { server, base, db } = await startSite(seedSite);
+  invalidateContentCache();
+  setSettings(db, { default_lang: 'uz', langs: ['uz', 'ru'] });
+  try {
+    for (const [from, to] of [['/EN/doctors', '/uz/doctors'], ['/En/', '/uz/'], ['/en/doctors', '/uz/doctors']]) {
+      const res = await fetch(base + from, { redirect: 'manual' });
+      assert.equal(res.status, 302, `${from}: редирект`);
+      assert.equal(res.headers.get('location'), to, `${from} уводит на ${to}`);
+    }
+    const end = await fetch(base + '/EN/doctors');
+    assert.equal(end.status, 200, 'цепочка редиректов кончается страницей');
+    assert.match(await end.text(), /<html lang="uz">/);
+  } finally { server.close(); }
+});

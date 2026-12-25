@@ -245,3 +245,30 @@ test('счёт из нескольких услуг не раздувает вы
   assert.equal(by['Второе отделение'], 100000);
   db.close();
 });
+
+// EASYMED_REVIEW telegram-3 — счёт со СКИДКОЙ. Строки счёта хранят цену до
+// скидки (billing.js: subtotal = Σ строк, total = subtotal − скидка), поэтому
+// делить платёж по ii.total / i.total_amount значит раздавать строкам больше,
+// чем пришло: при 10% скидки отделения складывались в 400 000 при «Принято за
+// день» 360 000. Делитель — subtotal, как в reports.js.
+test('скидка не раздувает разрезы: отделения и группы сходятся с выручкой дня', () => {
+  const db = seed();
+  const a = DEPT(db);
+  const b = db.prepare("INSERT INTO departments (name) VALUES ('Второе отделение') RETURNING id").get().id;
+  const s1 = db.prepare("INSERT INTO services (name, price, department_id) VALUES ('У1', 300000, ?) RETURNING id").get(a).id;
+  const s2 = db.prepare("INSERT INTO services (name, price, department_id) VALUES ('У2', 100000, ?) RETURNING id").get(b).id;
+  const inv = db.prepare(`INSERT INTO invoices (invoice_number, patient_id, subtotal, discount_amount, total_amount, paid_amount, status, paid_at)
+    VALUES ('INV-SK',1,400000,40000,360000,360000,'paid', strftime('%Y-%m-%dT%H:%M:%SZ','now')) RETURNING id`).get().id;
+  db.prepare("INSERT INTO invoice_items (invoice_id, service_id, description, quantity, unit_price, total) VALUES (?,?,'У1',1,300000,300000)").run(inv, s1);
+  db.prepare("INSERT INTO invoice_items (invoice_id, service_id, description, quantity, unit_price, total) VALUES (?,?,'У2',1,100000,100000)").run(inv, s2);
+  db.prepare("INSERT INTO payments (invoice_id, amount, method, cashier_id) VALUES (?,360000,'cash',1)").run(inv);
+
+  const r = collectDailyReport(db, day());
+  assert.equal(r.money.total, 360000, 'принято 360 000');
+  assert.equal(r.byDept.reduce((n, d) => n + d.total, 0), 360000, 'отделения = выручке дня');
+  assert.equal(r.byGroup.reduce((n, d) => n + d.total, 0), 360000, 'группы услуг = выручке дня');
+  const by = Object.fromEntries(r.byDept.map((d) => [d.name, d.total]));
+  assert.equal(by['Тестовая лаборатория'], 270000, 'скидка делится пропорционально строкам');
+  assert.equal(by['Второе отделение'], 90000);
+  db.close();
+});

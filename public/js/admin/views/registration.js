@@ -4,18 +4,18 @@
 
 import { tr } from '../i18n.js';
 import { h, Icon, PageHead, toast, clear, fmtDate } from '../ui.js';
-import { openServicePickerModal } from './service-picker-modal.js?v=aug17e';   // CATALOG_WIZARD_V1
-import { savePatient, loadPatientById } from '../data.js';
+import { openServicePickerModal } from './service-picker-modal.js?v=fin2';   // CATALOG_WIZARD_V1
+import { savePatient, loadPatientById } from '../data.js?v=fin2';
 // REG_ADD_SERVICE_V1 — «Добавить услугу» открывает тот же мастер, что «Добавить
 // услуги» в карте пациента и конверсия заявки в CRM. Раньше здесь импортировался
 // patient-card.js openCreateVisitModal — пустая заглушка («replaced by the
 // per-patient Book visit flow»), поэтому кнопка не открывала ничего.
 // ?v= как у остальных импортёров visit-wizard.js — иначе получится второй
 // экземпляр модуля.
-import { openVisitWizard } from './visit-wizard.js?v=sep04c';
+import { openVisitWizard } from './visit-wizard.js?v=fin2';
 import { supabase } from '../../supabase.js';
 import { uploadFile } from '../storage.js';
-import { phoneInput, isCodeOnly } from '../phone-input.js?v=ph1';
+import { phoneInput, isCodeOnly } from '../phone-input.js?v=fin2';
 
 // AURORA_REG_FORM_V1 — patient-photo bucket. Public bucket so photo_url holds a
 // permanent URL (shapePatient renders patients.photo_url directly as <img src>).
@@ -28,7 +28,7 @@ const state = {
     residency:   'resident',   // 'resident' | 'nonresident' (maps to patients.citizenship)
     photoFile:   null,         // File/Blob pending upload (webcam snapshot or chosen file)
     photoUrl:    '',           // already-a-URL photo (from "по ссылке") OR uploaded result
-    tgSent:      false,        // telegram opt-in toggled this session
+    tgOptIn:     false,        // the patient agreed to the Telegram bot (telegram_opt_in, mig 121)
     guardian:    { mode: 'base', relationship: 'Мать', guardianPatientId: '', name: '', phone: '', passport: '' },
 };
 
@@ -48,7 +48,7 @@ function resetState() {
     state.residency   = 'resident';
     state.photoFile   = null;
     state.photoUrl    = '';
-    state.tgSent      = false;
+    state.tgOptIn     = false;
     state.guardian    = { mode: 'base', relationship: 'Мать', guardianPatientId: '', name: '', phone: '', passport: '' };
 }
 
@@ -160,8 +160,9 @@ function leftCard(formNode, onNavigate) {
     // Cascading Country → Region → District dropdowns. Lists come from the
     // geography tables (migration 031) and are maintained under Settings →
     // Geography. Selected value of each <select> is the NAME (not the id),
-    // so collectPatientPayload keeps writing plain text to patients.country /
-    // region / district — no patient-schema change needed.
+    // so collectPatientPayload writes plain text to patients.country /
+    // region / district. Those columns only exist since migration 121: before
+    // it the write layer dropped them silently (EASYMED_REVIEW clinical-visits-queue-5).
     const geo = geoCascade();
 
     function refreshAgeAndLegalRep() {
@@ -720,8 +721,9 @@ export async function savePatientFromForm(formNode, { force = false } = {}) {
     // Upload the chosen/captured photo to Storage (never base64) and store the URL.
     const photoUrl = await uploadPendingPhoto();
     if (photoUrl) payload.photo_url = photoUrl;
-    // Telegram opt-in → real boolean + timestamptz (069 columns).
-    if (state.tgSent) { payload.telegram_opt_in = true; payload.telegram_invited_at = new Date().toISOString(); }
+    // Telegram opt-in → patients.telegram_opt_in (migration 121). No invitation
+    // time: the form sends no invitation (EASYMED_REVIEW clinical-visits-queue-5).
+    if (state.tgOptIn) payload.telegram_opt_in = true;
     const patient = await savePatient(payload, { force });
     await persistGuardian(patient, payload);
     return patient;
@@ -959,21 +961,26 @@ function categoryFromAge(age) {
 }
 
 // --- Telegram opt-in block. --------------------------------------------------
+// EASYMED_REVIEW clinical-visits-queue-5 — форма ничего не отправляет: SMS и
+// рассылки приглашений нет, пациент подключается к боту сам, поделившись номером
+// (telegram/flow.js, request_contact). Раньше кнопка писала «Приглашение
+// отправлено» и «Ссылка на бота отправлена на …», и регистратура ждала, что
+// пациент уже получил ссылку. Теперь кнопка отмечает СОГЛАСИЕ пациента
+// (patients.telegram_opt_in, миграция 121) и говорит, как он подключится.
 function telegramBlock() {
     const chip = h('span', { class: 'tg-chip' }, Icon('Send', { size: 13 }), ' ', h('span', { class: 'tg-chip-t' }, 'Не подключён'));
     const note = h('div', { class: 'muted', style: { fontSize: '11.5px', display: 'none', marginTop: '6px' } });
     const btn = h('button', { class: 'btn btn-outline btn-sm', type: 'button',
         onclick: () => {
-            state.tgSent = true;
+            state.tgOptIn = true;
             chip.classList.add('on');
-            chip.querySelector('.tg-chip-t').textContent = 'Приглашение отправлено';
+            chip.querySelector('.tg-chip-t').textContent = tr('Согласие отмечено');
             btn.style.display = 'none';
-            const phone = (document.querySelector('input[name="phone"]')?.value) || 'номер пациента';
-            note.textContent = `Ссылка на бота отправлена на ${phone} — подключение после перехода по ней.`;
+            note.textContent = tr('Пациент подключится сам: откроет бота клиники в Telegram и поделится своим номером.');
             note.style.display = '';
-            toast('Приглашение отправлено');
+            toast(tr('Согласие на Telegram-бот отмечено'));
         } },
-        Icon('Send', { size: 13 }), ' Отправить приглашение в бот');
+        Icon('Send', { size: 13 }), ' Отметить согласие на бот');
     return h('div', { class: 'tg-wrap' },
         h('div', { class: 'tg-row' }, chip, btn),
         note,

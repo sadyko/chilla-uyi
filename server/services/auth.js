@@ -47,6 +47,30 @@ export function login(db, username, password) {
   return { session: sid, user: publicUser(user) };
 }
 
+// EASYMED_REVIEW client-shell-3 — «Сменить пароль»: a signed-in user changes
+// their OWN password by giving the current one. Same bcrypt and the same
+// per-username failure counter as login(): 5 wrong current passwords pause both
+// this and the login for 5 minutes. On success every OTHER session of the user
+// ends (as with an admin reset in routes/users.js — a leaked password is the
+// reason to change it); the caller's own session `keepSid` stays.
+// The new password is validated by the caller (routes/auth.js).
+export function changePassword(db, userId, keepSid, currentPassword, newPassword) {
+  const user = db.prepare('SELECT id, username, password_hash, is_active FROM users WHERE id = ?').get(userId);
+  const name = String(user?.username || '').trim().toLowerCase();
+  const fail = failedAttempts.get(name);
+  if (fail && fail.lockedUntil > Date.now()) return { error: 'locked' };
+  const match = bcrypt.compareSync(String(currentPassword ?? ''), user?.password_hash || DUMMY_HASH);
+  if (!user || !user.is_active) return { error: 'invalid' };
+  if (!match) return { error: noteFailure(name) };
+  failedAttempts.delete(name);
+  db.transaction(() => {
+    db.prepare("UPDATE users SET password_hash = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?")
+      .run(hashPassword(newPassword), user.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').run(user.id, keepSid ?? '');
+  })();
+  return { ok: true };
+}
+
 // Records one failure, returns the error code for the caller, keeps the map
 // bounded (evicts oldest non-locked entries; live locks are never evicted).
 function noteFailure(name) {

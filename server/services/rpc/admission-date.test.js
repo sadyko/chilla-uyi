@@ -98,3 +98,24 @@ test('после правки внесённое проживание помеч
   assert.ok(st.current.net > st.billed.total);
   db.close();
 });
+
+// EASYMED_REVIEW clinical-inpatient-3 — время без зоны из <input type="datetime-local">
+// это время клиники (Asia/Tashkent, UTC+5), а не UTC. Иначе каждое «ОК» в
+// редакторе сдвигало поступление на +5 часов, а время за последние 5 часов
+// отклонялось как «в будущем».
+test('время без зоны читается как ташкентское: 10:00 → 05:00Z', () => {
+  const { db, adm } = seed();
+  const out = setAdmissionDate(db, { admission_id: adm.id, admitted_at: '2026-12-23T10:00' }, NURSE);
+  assert.equal(out.admission.admitted_at, '2026-12-23T05:00:00Z');
+  db.close();
+});
+
+test('ташкентское время двухчасовой давности принимается и не сдвигается', () => {
+  const { db, adm } = seed();
+  const twoHoursAgo = Date.now() - 2 * 3600000;
+  // Как его покажет поле datetime-local на компьютере клиники.
+  const local = new Date(twoHoursAgo + 5 * 3600000).toISOString().slice(0, 16);
+  const out = setAdmissionDate(db, { admission_id: adm.id, admitted_at: local }, NURSE);
+  assert.equal(out.admission.admitted_at, new Date(twoHoursAgo).toISOString().slice(0, 16) + ':00Z');
+  db.close();
+});

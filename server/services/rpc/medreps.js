@@ -14,7 +14,7 @@
 import { hasAnyRole, canViewSection, canEditSection } from '../roles.js';
 import { today, inLocalRange, localDate, localMonth } from '../domain/day.js';
 import { commissionFor, rateFor } from '../../../public/js/shared/referral-reward.js';   // INTERNAL_REFERRALS_V1
-import { referralDetailReport } from './reports.js';   // INTERNAL_REFERRALS_PRINT_V1
+import { referralDetailReport, PAY_BASIS_SQL, LINE_REVENUE_SQL, ITEM_AFTER_DISCOUNT_SQL } from './reports.js';   // INTERNAL_REFERRALS_PRINT_V1
 
 export class RpcError extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
@@ -322,7 +322,68 @@ export function medrepDoctorDetail(db, args, user) {
 // Вознаграждение — по тем же правилам, что в кабинете врача (commissionFor):
 // ставка из карточки сотрудника, иначе правило-стандарт. Начисляется только
 // за выполненные направления: за невыполненное клиника ничего не получила.
+//
+// EASYMED_REVIEW crm-marketing-medreps-4 — «выполнено» — это ОПЛАТА, а не статус.
+// Раньше база была «цена услуги в каталоге сейчас» для любой строки со статусом
+// 'done': ни визита, ни счёта за ней могло не быть (статус пишется через /api/db),
+// отменённый счёт и скидка не уменьшали выплату, а новая цена в каталоге меняла
+// уже выплаченный период. Теперь направление выполнено, когда эта услуга этого
+// пациента заведена в визит ПОСЛЕ рекомендации и её строка счёта — на основании
+// выплаты (PAY_BASIS_SQL: оплачена, либо счёт плательщику по договору; не
+// отменена, не возвращена). База — сумма этой строки после скидки, какой её
+// выставили. Одна строка счёта оплачивает одно направление. Статус 'done' без такой
+// строки — «ожидает» (оплаты), вознаграждения по нему нет.
 const DONE = ['done', 'completed', 'fulfilled', 'closed', 'выполнено'];
+
+// Какая оплаченная строка счёта закрывает каждое «выполненное» направление.
+// Разбор идёт по ВСЕМ направлениям этих пациентов, а не только за период: иначе
+// одну и ту же строку могли бы засчитать направлению прошлого месяца и этого.
+// Направления разбирают строки визитов по старшинству: самому раннему достаётся
+// первая строка той же услуги, заведённая в визит не раньше рекомендации, —
+// оплаченная или нет. Так направление, чья услуга не оплачена, не забирает
+// оплаченную строку следующего направления. Платится только строка на основании
+// выплаты, и каждая строка счёта — один раз.
+function paidLinesForReferrals(db, from, to) {
+  const inPeriod = `SELECT patient_id FROM recommended_services
+                     WHERE recommended_by IS NOT NULL AND ${inLocalRange('created_at')}`;
+  const lines = db.prepare(`
+    SELECT v.patient_id, vs.service_id, vs.id AS vs_id, julianday(vs.created_at) AS jd,
+           ii.id AS item_id,
+           CASE WHEN ii.id IS NOT NULL AND ${PAY_BASIS_SQL} AND ${LINE_REVENUE_SQL} THEN 1 ELSE 0 END AS on_basis,
+           CASE WHEN ii.id IS NOT NULL THEN ${ITEM_AFTER_DISCOUNT_SQL} END AS amount
+      FROM visit_services vs
+      JOIN visits v              ON v.id = vs.visit_id
+      LEFT JOIN invoice_items ii ON ii.id = vs.invoice_item_id
+      LEFT JOIN invoices i       ON i.id = ii.invoice_id
+     WHERE v.patient_id IN (${inPeriod})
+       AND vs.service_id IS NOT NULL
+     ORDER BY jd, vs.id`).all(from, to);
+  const byKey = new Map();
+  for (const l of lines) {
+    const k = l.patient_id + '|' + l.service_id;
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(l);
+  }
+  const recs = db.prepare(`
+    SELECT id, patient_id, service_id, status, julianday(created_at) AS jd
+      FROM recommended_services
+     WHERE recommended_by IS NOT NULL AND service_id IS NOT NULL AND patient_id IN (${inPeriod})
+     ORDER BY jd, id`).all(from, to);
+  const usedLines = new Set();   // visit_services.id
+  const paidItems = new Set();   // invoice_items.id — уже оплатившие направление
+  const out = new Map();
+  for (const r of recs) {
+    if (referralStateOf(r.status) !== 'done') continue;
+    const pool = byKey.get(r.patient_id + '|' + r.service_id) || [];
+    const line = pool.find((l) => !usedLines.has(l.vs_id) && r.jd != null && l.jd != null && l.jd >= r.jd);
+    if (!line) continue;
+    usedLines.add(line.vs_id);
+    if (!line.on_basis || paidItems.has(line.item_id)) continue;
+    paidItems.add(line.item_id);
+    out.set(r.id, line);
+  }
+  return out;
+}
 
 function referralStateOf(status) {
   const s = String(status || '').toLowerCase();
@@ -366,6 +427,7 @@ export function medrepInternalReferrals(db, args, user) {
   });
   const acc = new Map([...byId.values()].map((u) => [u.id, blank(u)]));
   const rules = new Map([...byId.values()].map((u) => [u.id, jsonArr(u.referral_rates)]));
+  const paid = paidLinesForReferrals(db, from, to);   // EASYMED_REVIEW crm-marketing-medreps-4
 
   for (const r of recs) {
     let a = acc.get(r.doctor_id);
@@ -373,8 +435,11 @@ export function medrepInternalReferrals(db, args, user) {
       a = blank({ id: r.doctor_id, full_name: r.recommended_by_name || '—', is_active: 0 });
       acc.set(r.doctor_id, a);
     }
-    const st = referralStateOf(r.status);
-    const price = Number(r.price) || 0;
+    let st = referralStateOf(r.status);
+    const line = st === 'done' ? paid.get(r.id) : null;
+    if (st === 'done' && !line) st = 'pending';   // услуга не оплачена — направление ещё ждёт
+    // Выполненное — сумма из счёта; ожидающее и отменённое — цена каталога для справки.
+    const price = line ? Math.round(Number(line.amount) * 100) / 100 : (Number(r.price) || 0);
     const ref = { serviceId: r.service_id, servicePrice: price, serviceTypeId: r.type_id };
     const docRules = rules.get(r.doctor_id) || [];
     // INTERNAL_REFERRALS_PRINT_V1 — ставка печатается в ведомости рядом с суммой.
@@ -422,7 +487,9 @@ export function medrepDoctorStatement(db, args, user) {
                             FROM referral_sources WHERE id = ?`).get(a.id);
   if (!doc) throw new RpcError('Врач не найден.', 404);
 
-  const rep = referralDetailReport(db, { from, to, source: doc.name });
+  // EASYMED_REVIEW crm-marketing-medreps-6 — по id, а не по имени: лист тёзки
+  // собирал бы чужих пациентов и платил за них по ставке этого врача.
+  const rep = referralDetailReport(db, { from, to, source_id: doc.id });
   const col = (name) => rep.columns.indexOf(name);
   const C = {
     date: col('Дата'), patient: col('Пациент'), mrn: col('МРН'), service: col('Услуга'), qty: col('Кол-во'),

@@ -79,10 +79,16 @@ export function fundCaseRestore(db, args, user) {
   if (!c) throw new RpcError('Заявка не найдена.', 404);
   if (!c.deleted_at) throw new RpcError('Эта заявка не удалена.', 400);
 
-  db.prepare(`UPDATE fund_cases SET deleted_at = NULL, deleted_by = NULL, delete_reason = '',
-                updated_at = ${nowSql} WHERE id = ?`).run(id);
-  logEvent(db, id, 'restored', 'Заявка возвращена из удалённых', user.id);
-  return { ok: true, id };
+  // EASYMED_REVIEW clinical-documents-funds-3 — как у удаления: возврат и запись о нём в
+  // истории — одно целое. Без транзакции сбой записи события оставлял заявку
+  // возвращённой без следа «кто вернул».
+  const run = db.transaction(() => {
+    db.prepare(`UPDATE fund_cases SET deleted_at = NULL, deleted_by = NULL, delete_reason = '',
+                  updated_at = ${nowSql} WHERE id = ?`).run(id);
+    logEvent(db, id, 'restored', 'Заявка возвращена из удалённых', user.id);
+    return { ok: true, id };
+  });
+  return run();
 }
 
 // Корзина: что удалено и кем. Без неё возврат невозможен — удалённую заявку

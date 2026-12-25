@@ -303,7 +303,16 @@ export function approveRequisitionAndIssue(db, args, user) {
 // truth: on_hand is set to counted_qty and the signed delta (counted - current)
 // is written as an 'adjust' movement (ref stock_count/count_id). Lines left
 // uncounted are ignored. The count moves to 'posted'.
+//
+// EASYMED_REVIEW inventory-procurement-3 — the sheet shows Variance = counted −
+// system_qty (the snapshot taken when the sheet was created). If a counted
+// product's on_hand moved since then (a receipt, a visit dispense), posting would
+// silently reverse that movement and book a delta other than the Variance shown.
+// Such a count is refused, naming the products; the user leaves their Counted
+// empty and recounts them on a new sheet. So every posted delta equals the
+// Variance on the sheet.
 // -----------------------------------------------------------------------------
+const MOVED_LISTED = 5;
 export function postStockCount(db, args, user) {
   requireRole(user, PROCUREMENT_ROLES);
 
@@ -328,7 +337,8 @@ export function postStockCount(db, args, user) {
       INSERT INTO stock_movements (product_id, kind, qty, unit_cost, reference_type, reference_id, note, created_by, branch_id)
       VALUES (?, 'adjust', ?, ?, 'stock_count', ?, ?, ?, 1)`);
 
-    const adjustments = [];
+    const lines = [];
+    const moved = [];
     for (const it of items) {
       const counted = it.counted_qty;
       if (!(typeof counted === 'number' && Number.isFinite(counted) && counted >= 0 && counted <= MAX_QTY)) {
@@ -336,6 +346,22 @@ export function postStockCount(db, args, user) {
       }
       const product = getProduct.get(it.product_id);
       if (!product) throw new RpcError('product not found for a stock-count line.', 400);
+      if (round2(product.on_hand) !== round2(it.system_qty)) moved.push({ it, product });
+      lines.push({ counted, product });
+    }
+    if (moved.length) {
+      const fmt = (n, p) => `${round2(n)} ${p.base_unit || ''}`.trim();
+      const list = moved.slice(0, MOVED_LISTED)
+        .map(({ it, product }) => `«${product.name}» — в листе ${fmt(it.system_qty, product)}, сейчас ${fmt(product.on_hand, product)}`)
+        .join('; ');
+      const more = moved.length > MOVED_LISTED ? ` и ещё ${moved.length - MOVED_LISTED}` : '';
+      throw new RpcError(`Остаток изменился после создания листа: ${list}${more}. `
+        + 'Проведение вернуло бы его к подсчёту и отменило приход или выдачу. '
+        + 'Оставьте «Counted» у этих товаров пустым и пересчитайте их новым листом.', 400);
+    }
+
+    const adjustments = [];
+    for (const { counted, product } of lines) {
       const delta = round2(counted - product.on_hand);
       if (delta !== 0) {
         updateProduct.run(round2(counted), product.id);
@@ -488,8 +514,18 @@ export function issueStockLines(db, args, user) {
 // costing (same math as receive_stock_lines). Unknown supplier names are
 // created. Any invalid row aborts the whole batch, naming its Excel row
 // (data row i -> Excel row i+2; row 1 is the template header).
+//
+// EASYMED_REVIEW inventory-procurement-5 — «Единица» of an EXISTING product never
+// relabels its stock: on_hand and avg_cost are held in base_unit. The row's numbers
+// (Кол-во, Себестоимость, Мин. остаток) are read in the row's unit: base_unit (any
+// case) as is; the product's purchase_unit converted with pack_factor, the same way
+// receive_stock_lines does. Any other unit is refused, naming the row, once the
+// product has stock or any movement; a product with neither may still be relabeled.
 // ---------------------------------------------------------------------------
 const MAX_IMPORT_ROWS = 2000;
+const MAX_SHEET_ROW = 1_048_576;   // последняя строка листа Excel
+
+const sameUnit = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 // Strip control characters before anything is stored — these strings are shown
 // in the Журнал and exported to Excel.
@@ -556,10 +592,14 @@ export function importProductsExcel(db, args, user) {
       INSERT INTO stock_movements (product_id, kind, qty, unit_cost, reference_type, note, created_by, branch_id)
       VALUES (?, 'receive', ?, ?, 'import', 'Импорт из Excel', ?, 1)
     `);
+    const hasMovement = db.prepare('SELECT 1 FROM stock_movements WHERE product_id = ? LIMIT 1');
 
     let created = 0, updated = 0, received = 0;
     rows.forEach((row, i) => {
-      const rowNo = i + 2;
+      // EASYMED_REVIEW inventory-procurement-11 — клиент пропускает пустые строки листа
+      // и шлёт настоящий номер строки в _row; без него (или с негодным) — i + 2.
+      const sheetRow = row && typeof row === 'object' ? row._row : undefined;
+      const rowNo = Number.isInteger(sheetRow) && sheetRow > 1 && sheetRow <= MAX_SHEET_ROW ? sheetRow : i + 2;
       if (!row || typeof row !== 'object') {
         throw new RpcError(`Строка ${rowNo}: пустая строка.`, 400);
       }
@@ -585,11 +625,27 @@ export function importProductsExcel(db, args, user) {
       // An existing INACTIVE product matched by name is still updated and can
       // still receive stock — same deliberate choice as issueStockLines.
       const existing = findProduct.get(name);
+      let factor = 1;   // base units in one unit of this row
       if (existing) {
+        const baseUnit = existing.base_unit || existing.unit || '';
+        let relabel = false;
+        if (unit && !sameUnit(unit, baseUnit)) {
+          if (baseUnit && sameUnit(unit, existing.purchase_unit)) {
+            factor = existing.pack_factor > 0 ? existing.pack_factor : 1;
+          } else if (baseUnit && (existing.on_hand !== 0 || hasMovement.get(existing.id))) {
+            const pu = existing.purchase_unit && !sameUnit(existing.purchase_unit, baseUnit) ? existing.purchase_unit : '';
+            throw new RpcError(`Строка ${rowNo}: у товара «${name}» остаток ведётся в «${baseUnit}»`
+              + (pu ? ` (закупка — в «${pu}»)` : '')
+              + `. Единица «${unit}» не подходит: укажите «${baseUnit}»` + (pu ? ` или «${pu}»` : '')
+              + ' либо оставьте «Единица» пустой.', 400);
+          } else {
+            relabel = true;
+          }
+        }
         updateCatalog.run(
-          unit || existing.base_unit,
-          unit || existing.unit,
-          reorder !== null ? reorder : existing.reorder_level,
+          relabel ? unit : existing.base_unit,
+          relabel ? unit : existing.unit,
+          reorder !== null ? (factor === 1 ? reorder : round2(reorder * factor)) : existing.reorder_level,
           supplierId !== null ? supplierId : existing.supplier_id,
           existing.id,
         );
@@ -602,16 +658,17 @@ export function importProductsExcel(db, args, user) {
 
       if (qty !== null && qty > 0) {
         const product = findProduct.get(name);   // fresh row after the catalog write
-        const cost = unitCost !== null ? unitCost : 0;
-        const newOnHand = round2(product.on_hand + qty);
+        const baseQty = factor === 1 ? qty : round2(qty * factor);
+        const cost = unitCost === null ? 0 : (factor === 1 ? unitCost : round2(unitCost / factor));
+        const newOnHand = round2(product.on_hand + baseQty);
         if (!Number.isFinite(newOnHand)) {
           throw new RpcError(`Строка ${rowNo}: остаток вне диапазона.`, 400);
         }
         const newAvg = newOnHand > 0
-          ? round2((product.avg_cost * product.on_hand + qty * cost) / newOnHand)
+          ? round2((product.avg_cost * product.on_hand + baseQty * cost) / newOnHand)
           : product.avg_cost;
         updateStock.run(newOnHand, newAvg, product.id);
-        insertMovement.run(product.id, qty, cost, user.id);
+        insertMovement.run(product.id, baseQty, cost, user.id);
         received++;
       }
     });

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
-import { receivePurchaseOrder, approveRequisitionAndIssue, postStockCount } from './procurement.js';
+import { receivePurchaseOrder, approveRequisitionAndIssue, postStockCount, receiveStockLines } from './procurement.js';
 
 const inv = { id: 3, role: 'inventory' };
 const doc = { id: 4, role: 'doctor' };
@@ -150,4 +150,44 @@ test('post_stock_count: rejects a count with no counted lines, and bad role', ()
   db.prepare("INSERT INTO stock_count_items (count_id, product_id, system_qty, counted_qty) VALUES (?,?,?,NULL)").run(cnt, p, 10);
   assert.throws(() => postStockCount(db, { count_id: cnt }, inv), /no counted/i);
   assert.throws(() => postStockCount(db, { count_id: cnt }, doc), /(role|allow)/i);
+});
+
+// EASYMED_REVIEW inventory-procurement-3 — лист инвентаризации показывает Variance =
+// counted − system_qty (снимок при создании листа), а проведение ставило on_hand = counted.
+// Приход или выдача между созданием листа и проведением молча отменялись, и проведённая
+// поправка расходилась с показанной Variance. Теперь такой лист не проводится: сервер
+// называет товары, остаток которых изменился; остальное проводится ровно на Variance.
+test('post_stock_count: stock moved after the sheet was created -> refused, nothing reversed; posted delta = Variance shown', () => {
+  const db = base();
+  const gauze = product(db, 10, 1000);
+  const bandage = db.prepare("INSERT INTO products (name, unit, base_unit, on_hand, avg_cost) VALUES ('Bandage','pcs','pcs',20,50)").run().lastInsertRowid;
+  const cnt = db.prepare("INSERT INTO stock_counts (count_number, status) VALUES ('SC-4','counting')").run().lastInsertRowid;
+  const line = (p, sys) => db.prepare('INSERT INTO stock_count_items (count_id, product_id, system_qty) VALUES (?,?,?)').run(cnt, p, sys).lastInsertRowid;
+  const lGauze = line(gauze, 10);       // снимок листа: 10 и 20
+  const lBandage = line(bandage, 20);
+  // Пока лист открыт, через «Принять» пришло ещё 5 Gauze (on_hand 15).
+  receiveStockLines(db, { lines: [{ product_id: gauze, qty: 5, unit: 'base', unit_cost: 1000 }] }, inv);
+  // Полку пересчитали: Gauze 10 (до раскладки прихода), Bandage 18.
+  const setCounted = (id, v) => db.prepare('UPDATE stock_count_items SET counted_qty = ? WHERE id = ?').run(v, id);
+  setCounted(lGauze, 10);
+  setCounted(lBandage, 18);
+  const onHand = (p) => db.prepare('SELECT on_hand FROM products WHERE id=?').get(p).on_hand;
+  const adjusts = () => db.prepare("SELECT product_id, qty FROM stock_movements WHERE kind='adjust'").all().map((r) => ({ ...r }));
+
+  assert.throws(() => postStockCount(db, { count_id: cnt }, inv),
+    (e) => /Gauze/.test(e.message) && /10/.test(e.message) && /15/.test(e.message) && !/Bandage/.test(e.message));
+  assert.equal(onHand(gauze), 15, 'принятые 5 шт не пропали');
+  assert.equal(onHand(bandage), 20, 'проведение откатилось целиком');
+  assert.deepEqual(adjusts(), []);
+  assert.equal(db.prepare('SELECT status FROM stock_counts WHERE id=?').get(cnt).status, 'counting');
+
+  // Строку сдвинувшегося товара очистили — остальное проводится, и ровно на Variance листа.
+  setCounted(lGauze, null);
+  const shown = db.prepare('SELECT variance FROM stock_count_items WHERE id=?').get(lBandage).variance;
+  assert.equal(shown, -2);
+  const r = postStockCount(db, { count_id: cnt }, inv);
+  assert.deepEqual(r.adjustments.map((a) => [a.product_id, a.delta]), [[bandage, shown]]);
+  assert.deepEqual(adjusts(), [{ product_id: bandage, qty: shown }]);
+  assert.equal(onHand(bandage), 18);
+  assert.equal(onHand(gauze), 15);
 });

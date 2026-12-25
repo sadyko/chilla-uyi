@@ -638,6 +638,6 @@ function bad(res, message) {
 
 // bcrypt only hashes the first 72 BYTES — a 72-char Cyrillic password is 126
 // bytes, so counting characters would silently ignore the tail. Count bytes.
-function validPassword(pw) {
+export function validPassword(pw) {   // EASYMED_REVIEW client-shell-3 — и для «Сменить пароль» (routes/auth.js)
   return typeof pw === 'string' && pw.length >= 8 && Buffer.byteLength(pw, 'utf8') <= 72;
 }

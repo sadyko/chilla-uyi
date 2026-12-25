@@ -126,9 +126,22 @@ function needReplySet(db) {
 // то есть каждые 10 секунд сервер на 2,3 секунды замолкал для всех разделов
 // сразу: кассы, регистратуры, табло очереди. Тот же приём, что ниже с папками
 // и с очередью: один запрос на весь список вместо запроса на строку.
+// EASYMED_REVIEW telegram-4 — КАКИЕ чаты попадают в список, решает переписка,
+// а не номер связки. Было ORDER BY id DESC LIMIT 100: «сто последних
+// подключившихся», и только потом сортировка по непрочитанному. Со 101-м
+// подключением вопрос давнего пациента горел в бейдже (unreadTotal считает все
+// чаты), но не попадал ни во вкладку, ни в поиск. Теперь в лимит сначала идут
+// чаты с непрочитанным, затем по свежести переписки — одним запросом.
 export function listChats(db, { limit = 100 } = {}) {
   const links = db.prepare(
-    'SELECT * FROM telegram_links WHERE revoked_at IS NULL ORDER BY id DESC LIMIT ?').all(Math.min(limit, 300));
+    `SELECT l.*
+       FROM telegram_links l
+       LEFT JOIN (SELECT chat_id, MAX(id) AS mx,
+                         SUM(direction = 'in' AND read_at IS NULL) AS un
+                    FROM telegram_messages GROUP BY chat_id) m ON m.chat_id = l.chat_id
+      WHERE l.revoked_at IS NULL
+      ORDER BY (COALESCE(m.un, 0) > 0) DESC, m.mx DESC, l.id DESC
+      LIMIT ?`).all(Math.min(limit, 300));
 
   const lastMsg = db.prepare(
     'SELECT text, direction, kind, created_at FROM telegram_messages WHERE chat_id = ? ORDER BY id DESC LIMIT 1');
@@ -362,8 +375,8 @@ function orphanRows(db, limit) {
               SELECT 1 FROM telegram_links l
                WHERE l.chat_id = m.chat_id AND l.revoked_at IS NULL)
       GROUP BY m.chat_id
-      ORDER BY MAX(m.id) DESC
-      LIMIT ?`).all(Math.min(limit, 300));
+      ORDER BY (unread > 0) DESC, MAX(m.id) DESC
+      LIMIT ?`).all(Math.min(limit, 300));   // EASYMED_REVIEW telegram-4 — непрочитанные в лимит первыми
 
   const lastMsg = db.prepare(
     'SELECT text, direction, kind, created_at FROM telegram_messages WHERE chat_id = ? ORDER BY id DESC LIMIT 1');

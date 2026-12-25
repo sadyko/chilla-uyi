@@ -25,15 +25,17 @@ function pay(db, day, amount, method = 'cash', usd = null) {
 
 test('строка на каждый день, курс переносится на выходные', () => {
   // Spec §9 (FIN_SHIFT_V1) changed this: «Касса за месяц» gained the columns «Сдано» (сум, $) and «Получено на размен».
+  // CASH_DEPOSIT_V1 (cashier-2) changed this: two more columns at the end, «Депозиты без пациента» (сум, $).
   const db = seed();
   db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2026-11-27', 11990, 'ofb'), ('2026-11-30', 12010, 'manual')").run();
   pay(db, '2026-11-28', 1200000, 'usd', 100);
   const r = cashierMonthly(db, { from: '2026-11-28', to: '2026-11-30' }, null);
   assert.deepEqual(r.columns, ['Дата', 'Курс', 'Источник курса', 'Приход, сум', 'Приход: из них $',
     'Расход, сум', 'Расход: из них $', 'Сдано (инкассация, казначейство), сум', 'Сдано: из них $',
-    'Получено на размен, сум', 'Итог, сум', 'Итог в $']);
+    'Получено на размен, сум', 'Итог, сум', 'Итог в $',
+    'Депозиты без пациента, сум', 'Депозиты без пациента, $']);
   assert.equal(r.rows.length, 3);
-  assert.deepEqual(r.rows[0], ['28.11.2026', 11990, 'OFB', 1200000, 100, 0, 0, 0, 0, 0, 1200000, 100.08]);
+  assert.deepEqual(r.rows[0], ['28.11.2026', 11990, 'OFB', 1200000, 100, 0, 0, 0, 0, 0, 1200000, 100.08, 0, 0]);
   assert.equal(r.rows[1][1], 11990);
   assert.deepEqual(r.rows[2].slice(0, 3), ['30.11.2026', 12010, 'вручную']);
   db.close();
@@ -41,10 +43,11 @@ test('строка на каждый день, курс переносится �
 
 test('без курса — пусто в «Курс» и «Итог в $»', () => {
   // Spec §9 (FIN_SHIFT_V1) changed this: «Касса за месяц» gained the columns «Сдано» (сум, $) and «Получено на размен».
+  // CASH_DEPOSIT_V1 (cashier-2) changed this: two more columns at the end, «Депозиты без пациента» (сум, $).
   const db = seed();
   pay(db, '2026-11-28', 50000);
   const r = cashierMonthly(db, { from: '2026-11-28', to: '2026-11-28' }, null);
-  assert.deepEqual(r.rows[0], ['28.11.2026', '', '—', 50000, 0, 0, 0, 0, 0, 0, 50000, '']);
+  assert.deepEqual(r.rows[0], ['28.11.2026', '', '—', 50000, 0, 0, 0, 0, 0, 0, 50000, '', 0, 0]);
   db.close();
 });
 
@@ -75,12 +78,13 @@ test('дни складываются в «Отчёт кассира» за пе
 
 test('«Итого» — отдельным полем: курс пуст, «Итог в $» — сумма дней по их курсам', () => {
   // Spec §9 (FIN_SHIFT_V1) changed this: «Касса за месяц» gained the columns «Сдано» (сум, $) and «Получено на размен».
+  // CASH_DEPOSIT_V1 (cashier-2) changed this: two more columns at the end, «Депозиты без пациента» (сум, $).
   const db = seed();
   db.prepare("INSERT INTO fx_rates (day, buy, source) VALUES ('2026-11-01', 12000, 'ofb'), ('2026-11-02', 10000, 'ofb')").run();
   pay(db, '2026-11-01', 1200000); pay(db, '2026-11-02', 1000000);
   const m = cashierMonthly(db, { from: '2026-11-01', to: '2026-11-02' }, null);
   assert.equal(m.rows.length, 2, 'в rows итога нет: он не должен удваивать сумму колонок');
-  assert.deepEqual(m.total, ['Итого', '', '', 2200000, 0, 0, 0, 0, 0, 0, 2200000, 200]);
+  assert.deepEqual(m.total, ['Итого', '', '', 2200000, 0, 0, 0, 0, 0, 0, 2200000, 200, 0, 0]);
   db.close();
 });
 
@@ -159,7 +163,7 @@ test('расход в $ в выходной: курс пятницы перен�
   db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency, created_at) VALUES (?, 'out', 10, 'Закупка', 'USD', ?)")
     .run(sh, localIso(2026, 11, 29, 12, 0));
   const r = cashierMonthly(db, { from: '2026-11-29', to: '2026-11-29' }, null);
-  assert.deepEqual(r.rows[0], ['29.11.2026', 12345.5, 'OFB', 0, 0, 123455, 10, 0, 0, 0, -123455, -10]);
+  assert.deepEqual(r.rows[0], ['29.11.2026', 12345.5, 'OFB', 0, 0, 123455, 10, 0, 0, 0, -123455, -10, 0, 0]);
   assert.equal(r.expense_usd_unrated, 0);
   db.close();
 });
@@ -171,10 +175,10 @@ test('день без курса с расходом в $: «нет курса»
   db.prepare("INSERT INTO cash_movements (shift_id, kind, amount, article, currency, created_at) VALUES (?, 'out', 50, 'Закупка', 'USD', ?)")
     .run(sh, localIso(2026, 11, 3, 12, 0));
   const r = cashierMonthly(db, { from: '2026-11-02', to: '2026-11-03' }, null);
-  assert.deepEqual(r.rows[0], ['02.11.2026', '', '—', 0, 0, 0, 0, 0, 0, 0, 0, '']);
-  assert.deepEqual(r.rows[1], ['03.11.2026', '', 'нет курса', 0, 0, 0, 50, 0, 0, 0, 0, '']);
+  assert.deepEqual(r.rows[0], ['02.11.2026', '', '—', 0, 0, 0, 0, 0, 0, 0, 0, '', 0, 0]);
+  assert.deepEqual(r.rows[1], ['03.11.2026', '', 'нет курса', 0, 0, 0, 50, 0, 0, 0, 0, '', 0, 0]);
   assert.equal(r.expense_usd_unrated, 50);
-  assert.deepEqual(r.total, ['Итого', '', 'нет курса: $50', 0, 0, 0, 50, 0, 0, 0, 0, 0]);
+  assert.deepEqual(r.total, ['Итого', '', 'нет курса: $50', 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0]);
   db.close();
 });
 
@@ -197,11 +201,13 @@ test('фильтр по филиалу в «Кассе за месяц»: дол
 
 test('итоги: курс и источник не суммируются, деньги и доллары — да', () => {
   // Spec §9 (FIN_SHIFT_V1) changed this: «Касса за месяц» gained the columns «Сдано» (сум, $) and «Получено на размен».
+  // CASH_DEPOSIT_V1 (cashier-2) changed this: two more columns at the end, «Депозиты без пациента» (сум, $).
   const db = seed();
   const { columns } = cashierMonthly(db, { from: '2026-11-01', to: '2026-11-01' }, null);
   const want = { 'Курс': false, 'Источник курса': false, 'Приход, сум': true, 'Приход: из них $': true,
     'Расход, сум': true, 'Расход: из них $': true, 'Сдано (инкассация, казначейство), сум': true,
-    'Сдано: из них $': true, 'Получено на размен, сум': true, 'Итог, сум': true, 'Итог в $': true };
+    'Сдано: из них $': true, 'Получено на размен, сум': true, 'Итог, сум': true, 'Итог в $': true,
+    'Депозиты без пациента, сум': true, 'Депозиты без пациента, $': true };
   for (const c of columns.slice(1)) assert.equal(isSummableHeader(c), want[c], c);
   db.close();
 });
@@ -223,7 +229,37 @@ test('§9: сдано и получено на размен — свои кол�
   mv('out', 5, 'till_treasury', 'USD');
   mv('in', 30000, 'till_change');
   const r = cashierMonthly(db, { from: '2026-11-03', to: '2026-11-03' }, null);
-  assert.deepEqual(r.rows[0], ['03.11.2026', 12000, 'OFB', 500000, 0, 40000, 0, 260000, 5, 30000, 230000, 19.17]);
+  assert.deepEqual(r.rows[0], ['03.11.2026', 12000, 'OFB', 500000, 0, 40000, 0, 260000, 5, 30000, 230000, 19.17, 0, 0]);
+  db.close();
+});
+
+// CASH_DEPOSIT_V1 (cashier-2) — депозит без пациента («Внести» → «Депозит пациента»,
+// пациент не выбран) лежит в ящике, и «Отчёт кассира» показывает его своей строкой. «Касса
+// за месяц» собрана из того же отчёта по дням, но колонки для него не имела: в строке дня
+// стоял 0, и деньги из отчёта за месяц пропадали. Теперь — две свои колонки (сумы и
+// доллары отдельно: курса у внесения нет), в «Итог» они не входят, как и в отчёте кассира:
+// выручкой депозит станет в день прикрепления, оплатой счёта DEP-….
+test('депозит без пациента — свои колонки, сум и $; в «Итог» не входит; дни сходятся с «Отчётом кассира»', async () => {
+  const { cashDeposit } = await import('./deposits.js');
+  const db = seed();
+  const t = today(db);
+  const C = { id: 1, role: 'cashier', extra_roles: [], full_name: 'К' };
+  cashDeposit(db, { amount: 500000, currency: 'UZS', note: '' }, C);
+  cashDeposit(db, { amount: 100, currency: 'USD', note: '' }, C);
+  const m = cashierMonthly(db, { from: t, to: t }, null);
+  const uzs = m.columns.indexOf('Депозиты без пациента, сум');
+  const usd = m.columns.indexOf('Депозиты без пациента, $');
+  assert.ok(uzs > 0 && usd > 0, 'нет колонок депозитов без пациента: ' + m.columns.join(' | '));
+  const row = m.rows[0];
+  assert.equal(row[uzs], 500000);
+  assert.equal(row[usd], 100);
+  assert.equal(row[m.columns.indexOf('Приход, сум')], 0, 'не выручка');
+  assert.equal(row[m.columns.indexOf('Итог, сум')], 0, 'в итог дня не входит');
+  assert.equal(m.total[uzs], 500000);
+  assert.equal(m.total[usd], 100);
+  const k = cashierReport(db, { from: t, to: t }, null).kpi.unassigned_deposits;
+  assert.deepEqual([row[uzs], row[usd]], [k.uzs, k.usd], 'та же цифра, что в «Отчёте кассира»');
+  for (const c of [m.columns[uzs], m.columns[usd]]) assert.equal(isSummableHeader(c), true, c);
   db.close();
 });
 

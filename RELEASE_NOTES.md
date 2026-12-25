@@ -1,11 +1,12 @@
-«Финансы»: money in and out, shift reconciliation, salaries and finance reports.
+Fixes from the whole-app review.
 
-- «Операции»: «+ Приход», «+ Расход», «⇄ Перевод» for Касса (сум, $), Карта and Банк; «Отменить» with a reason.
-- «Остатки денег», «Статьи», «Сверка смен» (each closed shift counted and confirmed).
-- «Зарплата»: «Заполнить», Премия, Удержание, «Подтвердить месяц», payouts in сум or $, a history of every change.
-- «Отчёты»: Движение денег, Остатки денег, Затраты, Финансовый результат, Зарплата, Сверка смен; Excel.
-- Cashier «Внести» → «Депозит пациента»: with a patient it goes to the patient's balance; without one it is kept apart in «Отчёт кассира», to attach to a patient later.
-- The user menu shows «Версия 1.3.0».
-- Staff salaries are seen only by the admin and the «Финансист»; medical records and files are closed to non-medical roles.
+- Cashier: a deposit taken without a patient can be cancelled («Отменить» in «Депозиты без пациента»). «Касса за месяц» shows these deposits.
+- Reports: deposits no longer count as revenue. The «Отчёт владельца» chart matches its totals. In «Зарплата» an overpayment no longer lowers «Осталось».
+- Visits and inpatient: discounts and the payer's share reach the patient's invoice correctly.
+- Lab: «Сохранить всё» no longer reopens issued results.
+- Stock: a count is refused if stock changed after its sheet was made; make a new sheet.
+- Telegram bot: a shared phone number is confirmed. Debt broadcasts go only to patients with their own unpaid invoice.
+- Settings: a re-import no longer blanks existing records. 9-digit phone numbers get +998.
+- More screens in English and Uzbek.
 
-Back on 1.2.0: deleting an employee with finance records gives an error; a $ salary shows as сум; an attached deposit shows as an expense in «Отчёт кассира».
+Back on 1.3.0: a deposit cancelled in 1.3.1 shows again in «Депозиты без пациента». Do not attach it.

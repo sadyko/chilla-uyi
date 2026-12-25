@@ -42,6 +42,22 @@ export function fmtPhone(c, nat) { return nat ? `+${c.code} ${groupNat(nat, c.gr
 /** Digits only, country code included: '+998 90 000 00 40' -> '998900000040'. */
 export function phoneDigits(value) { return String(value == null ? '' : value).replace(/\D/g, ''); }
 
+// EASYMED_REVIEW client-shell-6 — an Uzbek national number has 9 digits.
+const UZ_NATIONAL_LENGTH = 9;
+
+/**
+ * phoneDigits() for a value that may be written in the local form. Nine digits
+ * with no «+» ('900000011', '90 000 00 11') are an Uzbek number and get «998»
+ * in front. Without this, detectCountry() matched the longest code at the start
+ * and read 90… as Turkey, 93… as Afghanistan, 97… as the UAE, 77… as Kazakhstan.
+ * A value with «+» is taken as written.
+ */
+export function phoneDigitsIntl(value) {
+    const d = phoneDigits(value);
+    if (d.length === UZ_NATIONAL_LENGTH && !String(value).includes('+')) return DEFAULT_COUNTRY.code + d;
+    return d;
+}
+
 /**
  * True when the field holds nothing but a dialling code — i.e. nobody typed a
  * number. Callers that read the raw <input> (form scrapers) use this so a
@@ -56,7 +72,7 @@ export function isCodeOnly(value) {
 
 /** Display form of anything typed or stored; '' when there is no number. */
 export function formatPhone(value) {
-    const d = phoneDigits(value);
+    const d = phoneDigitsIntl(value);
     if (!d) return '';
     const c = detectCountry(d);
     if (!c) return '+' + d;

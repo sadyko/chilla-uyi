@@ -34,7 +34,7 @@ export function saveLabResults(db, args, user) {
   const vsId = Number(a.visit_service_id);
   if (!Number.isInteger(vsId) || vsId <= 0) throw new RpcError('Не указана услуга.', 400);
 
-  const order = db.prepare('SELECT id FROM visit_services WHERE id = ?').get(vsId);
+  const order = db.prepare('SELECT id, status FROM visit_services WHERE id = ?').get(vsId);
   if (!order) throw new RpcError('Услуга не найдена.', 400);
 
   const rows = Array.isArray(a.rows) ? a.rows : [];
@@ -64,15 +64,49 @@ export function saveLabResults(db, args, user) {
     };
   });
 
+  // EASYMED_REVIEW lab-diagnostics-3 — правка строки — это НОВЫЙ ручной ввод:
+  // подпись снимается, источник становится 'manual', автор и время — того, кто
+  // правил. Раньше UPDATE их не трогал: изменённое выданное число оставалось
+  // «проверенным» (бот и карта показывали его пациенту), а исправленное руками
+  // число прибора — с пометкой «прибор» и без автора.
   const upd = db.prepare(`UPDATE lab_results SET
       parameter=@parameter, value=@value, numeric_value=@numeric_value, unit=@unit,
       reference_range=@reference_range, ref_low=@ref_low, ref_high=@ref_high,
-      flag=@flag, notes=@notes
+      flag=@flag, notes=@notes,
+      verified_by=NULL, verified_at=NULL, source='manual',
+      entered_by=@entered_by, entered_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
     WHERE id=@id AND visit_service_id=@vs`);
+  const updNotes = db.prepare('UPDATE lab_results SET notes=@notes WHERE id=@id AND visit_service_id=@vs');
+  // Только единица и норма (лаборант вписал их в пустое поле листа): число и
+  // его источник — прибор или человек — остаются как были.
+  const updRef = db.prepare(`UPDATE lab_results SET unit=@unit, reference_range=@reference_range,
+      ref_low=@ref_low, ref_high=@ref_high WHERE id=@id AND visit_service_id=@vs`);
+  const getRow = db.prepare('SELECT * FROM lab_results WHERE id=? AND visit_service_id=?');
   const ins = db.prepare(`INSERT INTO lab_results
       (visit_service_id, parameter, value, numeric_value, unit, reference_range, ref_low, ref_high, flag, notes, entered_by)
     VALUES (@vs, @parameter, @value, @numeric_value, @unit, @reference_range, @ref_low, @ref_high, @flag, @notes, @entered_by)`);
   const setStatus = db.prepare("UPDATE visit_services SET status='resulted' WHERE id=?");
+  // Заказ, в котором что-то поменялось, снова идёт на «Проверить и выдать»
+  // ЦЕЛИКОМ: бот отдаёт пациенту строки с verified_at, и подпись на остальных
+  // выдала бы ему половину бланка как проверенную. «Проверить и выдать»
+  // подписывает все строки заказа заново.
+  const unverify = db.prepare(
+    'UPDATE lab_results SET verified_by=NULL, verified_at=NULL WHERE visit_service_id=? AND verified_at IS NOT NULL');
+
+  // «Сохранить всё» шлёт заново и нетронутые строки, а единицу и норму берёт
+  // не из сохранённой строки, а из НАСТРОЕК показателя (refFor/wsRowPayload в
+  // laboratory.js). В строке прибора там другое: своя единица прибора, если у
+  // показателя её нет; свой диапазон прибора, если у клиники нормы нет; норма
+  // текстом против диапазона; «–5» у старых строк вместо «≤ 5». Сравнивать их
+  // буквально — значит возвращать выданный заказ на проверку, когда никто
+  // ничего не трогал. Поэтому:
+  //  - правка — это другое ЧИСЛО или ФЛАГ (пустое и NULL — одно и то же);
+  //  - пустая единица/норма из листа значит «не знаю»: сохранённую не стираем;
+  //  - непустая заменяет сохранённую вместе с правкой числа, а без неё — только
+  //    там, где в строке было пусто (лаборант вписал в пустое поле).
+  const txt = (v) => String(v == null ? '' : v).trim();
+  const hasNorm = (r) => txt(r.reference_range) !== '' || r.ref_low != null || r.ref_high != null;
+  const done = order.status === 'completed';
 
   let inserted = 0, updated = 0;
   db.transaction(() => {
@@ -81,15 +115,41 @@ export function saveLabResults(db, args, user) {
       if (row.id) {
         // Правку строки ограничиваем ЭТОЙ услугой: id приходит от клиента, и
         // без привязки к vsId им можно было бы переписать чужой результат.
-        const res = upd.run(p);
-        if (res.changes) { updated++; continue; }
+        const old = getRow.get(row.id, vsId);
+        if (old) {
+          const measured = txt(old.value) !== txt(row.value) || old.flag !== row.flag;
+          const takeUnit = txt(row.unit) !== '' && (measured || txt(old.unit) === '');
+          const takeNorm = hasNorm(row) && (measured || !hasNorm(old));
+          const q = {
+            ...p,
+            unit: takeUnit ? row.unit : old.unit,
+            reference_range: takeNorm ? row.reference_range : old.reference_range,
+            ref_low: takeNorm ? row.ref_low : old.ref_low,
+            ref_high: takeNorm ? row.ref_high : old.ref_high,
+          };
+          if (measured) { upd.run(q); updated++; continue; }
+          // Число не менялось — строку прибора ручной не делаем. Вписанная в
+          // пустое поле единица или норма меняет бланк: её пишем (и заказ снова
+          // идёт на проверку), остальное не трогаем — «Сохранить всё» шлёт
+          // заново и выданные заказы визита.
+          if (takeUnit || takeNorm) { updRef.run(q); updated++; }
+          // Комментарий лаборатории (в бланк он не печатается) до выдачи
+          // правится как раньше; у выданного заказа его не трогаем — лист
+          // пациента шлёт заключение пустым.
+          if (!done && old.notes !== notes) updNotes.run(p);
+          continue;
+        }
         // Строки с таким id в этой услуге нет — заводим новую, а не молча
         // теряем введённое лаборантом значение.
       }
       ins.run(p);
       inserted++;
     }
-    setStatus.run(vsId);
+    // Выданный заказ возвращается на проверку только если в нём что-то
+    // действительно поменялось; до выдачи сохранение, как и раньше, переводит
+    // услугу в «resulted».
+    if (inserted || updated) unverify.run(vsId);
+    if (inserted || updated || !done) setStatus.run(vsId);
   })();
 
   return { visit_service_id: vsId, inserted, updated, saved: inserted + updated };

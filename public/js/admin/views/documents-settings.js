@@ -18,9 +18,9 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, field, checkField } from '../ui.js';
-import { phoneInput } from '../phone-input.js?v=ph1';
-import { refreshClinicContext } from '../clinic-context.js?v=localclinic2';   // CLINIC_REFRESH_V1
-import { setDocRequisites } from './doc-settings.js?v=sep04cut';   // COMPANY_REQUISITES_V1 — same URL as every importer (one instance)
+import { phoneInput } from '../phone-input.js?v=fin2';
+import { refreshClinicContext } from '../clinic-context.js?v=fin2';   // CLINIC_REFRESH_V1
+import { setDocRequisites } from './doc-settings.js?v=fin2';   // COMPANY_REQUISITES_V1 — same URL as every importer (one instance)
 
 // COMPANY_REQUISITES_V1 (mig 113) — реквизиты компании для договора с пациентом
 // (shared/contract-print.js). Адрес и телефон договор берёт из address / phone

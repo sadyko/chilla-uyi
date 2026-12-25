@@ -100,7 +100,7 @@ export function cashierReport(db, args, _user) {
   const depositCat = new Map(db.prepare(`SELECT id, system_code FROM fin_categories
      WHERE system_code IN ('deposit_unassigned', 'deposit_attached')`).all().map((c) => [c.id, c.system_code]));
   const moves = db.prepare(`
-    SELECT m.id, m.kind, m.amount, m.article, m.note, m.currency, m.category_id, ${localDate('m.created_at')} AS day,
+    SELECT m.id, m.kind, m.amount, m.article, m.note, m.currency, m.category_id, m.cancelled_by_movement_id, ${localDate('m.created_at')} AS day,
            strftime('%H:%M', m.created_at, 'localtime') AS at,
            COALESCE(u.full_name, '—') AS author,
            dep.deposit_number AS dep_no, dp.full_name AS dep_patient
@@ -118,7 +118,10 @@ export function cashierReport(db, args, _user) {
   // Обычное «Внести» в отчёт кассира, как и раньше, не входит.
   const expense = moves.filter((m) => m.kind === 'out' && !m.internal && !m.deposit);
   const handover = moves.filter((m) => m.internal && !m.deposit);
-  const unassigned = moves.filter((m) => m.deposit === 'deposit_unassigned' && m.kind === 'in');
+  // EASYMED_REVIEW final-fix F1 — отменённое внесение (cash_deposit_cancel) депозитом без
+  // пациента не было: его нет ни в строке, ни в таблице. Изъятие отмены стоит под той же
+  // статьёй (m.deposit) — в расход и в «Сдано» оно не попадает.
+  const unassigned = moves.filter((m) => m.deposit === 'deposit_unassigned' && m.kind === 'in' && m.cancelled_by_movement_id == null);
 
   // USD_PAY_V1 — долларовый расход оценивается по курсу OFB того дня; без
   // курса — 0 сумов и пометка, чтобы дыра была видна, а не спрятана.

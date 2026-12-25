@@ -516,3 +516,114 @@ test('bed console: line can be pulled back out of an UNPAID invoice', () => {
   db.prepare("UPDATE invoices SET paid_amount=30000, status='paid' WHERE id=?").run(inv2.id);
   assert.throws(() => removeAdmissionLineFromInvoice(db, { line_id: l3 }, reg), /оплачен/);
 });
+
+// ---- EASYMED_REVIEW clinical-inpatient-7 / -9 / -10 --------------------------
+
+// clinical-inpatient-7 — REGRESSION: fulfilling an open doctor's request updated
+// the row but never stored the payer chosen in the admit dialog, so a covered
+// stay was billed to the patient. Only the no-request INSERT path stored it.
+test('admit that fulfils an open request keeps the payer chosen at the desk', () => {
+  const { db, patientId, patientId2, bed1, bed2 } = seed();
+  db.prepare("INSERT INTO payers (id, name, kind, active) VALUES (1,'Страховая А','insurance',1)").run();
+
+  requestAdmission(db, { patient_id: patientId, doctor_id: 3 }, { id: 3, role: 'doctor' });
+  const adm = admitPatient(db, { patient_id: patientId, bed_id: bed1, payer_id: 1 }, registrar).admission;
+  assert.equal(adm.payer_id, 1, 'the payer from the admit dialog must reach the stay');
+
+  // No payer at the desk -> the patient pays (null), as on the INSERT path.
+  requestAdmission(db, { patient_id: patientId2, doctor_id: 3 }, { id: 3, role: 'doctor' });
+  const adm2 = admitPatient(db, { patient_id: patientId2, bed_id: bed2 }, registrar).admission;
+  assert.equal(adm2.payer_id, null);
+});
+
+// clinical-inpatient-9 — REGRESSION: the bed card sends the stored percent at
+// discharge, and the server treated any percent > 0 as a NEW discount, so a
+// nurse or registrar got 403 whenever a discount had been saved. The check also
+// looked at the primary role only, so an extra cashier role did not count.
+test('discharge: sending the stored percent back is not a new discount; extra roles count', () => {
+  const { db, patientId, patientId2, patientId3, wardId, bed1, bed2, bed4 } = seed();
+  db.prepare('UPDATE wards SET price_per_day = 100000 WHERE id = ?').run(wardId);
+  const regCashier = { id: 7, role: 'registrar', extra_roles: ['cashier'] };
+
+  const stays = [
+    [patientId, bed1, nurse],
+    [patientId2, bed2, registrar],
+    [patientId3, bed4, regCashier],
+  ];
+  for (const [pid, bed, who] of stays) {
+    const a = admitPatient(db, { patient_id: pid, bed_id: bed }, nurse).admission;
+    setAdmissionDiscount(db, { admission_id: a.id, percent: 10 }, admin);
+    const r = dischargePatient(db, { admission_id: a.id, discount_percent: 10 }, who);
+    assert.equal(r.admission.status, 'discharged', `${who.role}${who.extra_roles ? '+' + who.extra_roles : ''} discharges at the stored 10%`);
+    assert.equal(r.admission.accommodation_discount_percent, 10);
+  }
+});
+
+test('discharge: a nurse still cannot change the discount; an extra cashier role can apply one', () => {
+  const { db, patientId, patientId2, wardId, bed1, bed2 } = seed();
+  db.prepare('UPDATE wards SET price_per_day = 100000 WHERE id = ?').run(wardId);
+
+  const a = admitPatient(db, { patient_id: patientId, bed_id: bed1 }, nurse).admission;
+  setAdmissionDiscount(db, { admission_id: a.id, percent: 10 }, admin);
+  assert.throws(() => dischargePatient(db, { admission_id: a.id, discount_percent: 25 }, nurse),
+    /admin|cashier|discount/i, 'a different percent is a new discount');
+  assert.equal(db.prepare('SELECT status FROM admissions WHERE id=?').get(a.id).status, 'active');
+
+  const b = admitPatient(db, { patient_id: patientId2, bed_id: bed2 }, nurse).admission;
+  const r = dischargePatient(db, { admission_id: b.id, discount_percent: 25 }, { id: 7, role: 'registrar', extra_roles: ['cashier'] });
+  assert.equal(r.admission.accommodation_discount_percent, 25, 'the extra cashier role may apply a discount');
+});
+
+// clinical-inpatient-10 — REGRESSION: transfer_admission checked only that the
+// target bed was free. Unlike admit it ignored WHOLE_WARD_V1 both ways: a second
+// patient could be moved into a ward sold whole, and a whole-ward patient could be
+// moved into a shared ward (rate 0, and the ward then locked for everyone).
+function wholeWardSeed() {
+  const db = openDb(':memory:'); migrate(db);
+  db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1,'r','x','registrar'),(2,'n','x','nurse')").run();
+  db.prepare("INSERT INTO patients (id, full_name) VALUES (1,'Пациент А'),(2,'Пациент Б'),(3,'Пациент В')").run();
+  db.prepare(`INSERT INTO wards (id, name, active, billing_mode, price_per_day, price_whole_day) VALUES
+    (1,'VIP',1,'daily',300000,800000),
+    (2,'Общая',1,'daily',100000,0),
+    (3,'Люкс',1,'daily',400000,900000)`).run();
+  db.prepare(`INSERT INTO beds (id, ward_id, code, status, active) VALUES
+    (1,1,'V1','free',1),(2,1,'V2','free',1),
+    (3,2,'O1','free',1),(4,2,'O2','free',1),
+    (5,3,'L1','free',1),(6,3,'L2','free',1)`).run();
+  return db;
+}
+const nurse2 = { id: 2, role: 'nurse' };
+
+test('transfer: nobody is moved into a ward taken whole by another patient', () => {
+  const db = wholeWardSeed();
+  admitPatient(db, { patient_id: 1, bed_id: 1, whole_ward: true }, nurse2);
+  const b = admitPatient(db, { patient_id: 2, bed_id: 3 }, nurse2).admission;
+  assert.throws(() => transferAdmission(db, { admission_id: b.id, to_bed_id: 2 }, nurse2), /целиком/);
+  assert.equal(db.prepare('SELECT bed_id FROM admissions WHERE id=?').get(b.id).bed_id, 3, 'patient B stays put');
+  assert.equal(db.prepare('SELECT status FROM beds WHERE id=2').get().status, 'free');
+});
+
+test('transfer: a whole-ward patient goes only to an empty ward that has a whole-ward price', () => {
+  const db = wholeWardSeed();
+  const a = admitPatient(db, { patient_id: 1, bed_id: 1, whole_ward: true }, nurse2).admission;
+
+  // Shared ward with no whole-ward price: the rate there would be 0.
+  assert.throws(() => transferAdmission(db, { admission_id: a.id, to_bed_id: 3 }, nurse2), /цена «за всю палату»/);
+  // A ward someone is already in cannot be taken whole.
+  admitPatient(db, { patient_id: 3, bed_id: 6 }, nurse2);
+  assert.throws(() => transferAdmission(db, { admission_id: a.id, to_bed_id: 5 }, nurse2), /не свободна/);
+  assert.equal(db.prepare('SELECT bed_id FROM admissions WHERE id=?').get(a.id).bed_id, 1);
+
+  // Within its own ward the move is fine (the patient is not its own ward-mate).
+  assert.equal(transferAdmission(db, { admission_id: a.id, to_bed_id: 2 }, nurse2).admission.bed_id, 2);
+});
+
+test('transfer: a whole-ward patient may move to an empty ward with a whole-ward price', () => {
+  const db = wholeWardSeed();
+  const a = admitPatient(db, { patient_id: 1, bed_id: 1, whole_ward: true }, nurse2).admission;
+  const r = transferAdmission(db, { admission_id: a.id, to_bed_id: 5 }, nurse2).admission;
+  assert.equal(r.ward_id, 3);
+  assert.equal(r.whole_ward, 1);
+  // The old ward is no longer taken whole: another patient can be admitted there.
+  assert.equal(admitPatient(db, { patient_id: 2, bed_id: 2 }, nurse2).admission.ward_id, 1);
+});

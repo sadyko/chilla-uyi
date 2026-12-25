@@ -18,23 +18,24 @@
 import { supabase } from '../../supabase.js';
 import { moneyField, moneyFieldValue } from '../../shared/money-field.js?v=mf1';   // MONEY_INPUT_V2
 import { h, Icon, clear, toast, Tag, StatusTag, fmtDate, fmtDateTime, field, Avatar, avColor, initials } from '../ui.js';
+import { tr } from '../i18n.js';   // DEPOSIT_STRINGS_V1 — toast() и textContent сами не переводят
 import { labFlagCell, labPosFor, fmtDMY, labSexRu, labRefLines, labRefText, matchResultsToAnalytes, labAccession, labIssueDates, labMaxDate,
-         namedRangeCell, ageYears } from './lab-doc.js?v=labshared1';
-import { analyteIndex, resolveAnalyte, analytesForService } from './lab-analyte-index.js?v=labshared1';   // LAB_BLANK_DESIGNED_V1
-import { openVisitWizard } from './visit-wizard.js?v=sep04c';
+         namedRangeCell, ageYears } from './lab-doc.js?v=fin2';
+import { analyteIndex, resolveAnalyte, analytesForService } from './lab-analyte-index.js?v=fin2';   // LAB_BLANK_DESIGNED_V1
+import { openVisitWizard } from './visit-wizard.js?v=fin2';
 import { METHOD_RU } from '../../shared/payment-methods.js?v=wc1';   // USD_PAY_V1 — общие подписи способов (с «Доллары»), тот же адрес, что у кассы
-import { printInvoiceCheck } from './receipt-print.js?v=rp5';   // ?v должен совпадать с cashier-desk.js — иначе модуль грузится дважды   // REPRINT_SERVICE_CHECK_V1
-import { printableSheet as _printSheet } from './doc-settings.js?v=sep04cut';   // VISIT_WIZARD_LOCAL_V1 — full-screen «Добавить услугу к визиту»
+import { printInvoiceCheck } from './receipt-print.js?v=fin2';   // ?v должен совпадать с cashier-desk.js — иначе модуль грузится дважды   // REPRINT_SERVICE_CHECK_V1
+import { printableSheet as _printSheet } from './doc-settings.js?v=fin2';   // VISIT_WIZARD_LOCAL_V1 — full-screen «Добавить услугу к визиту»
 import { openVisitBillModal } from './visit-bill.js';
-import { patientContractRow } from './patient-contract.js';   // PATIENT_CONTRACT_V1 — договор во вкладке «Документы»
-import { renderPatientContracts } from './patient-contracts.js?v=pc1';   // PATIENT_CONTRACTS_V1 — вкладка «Договоры»
+import { patientContractRow } from './patient-contract.js?v=fin2';   // PATIENT_CONTRACT_V1 — договор во вкладке «Документы»
+import { renderPatientContracts } from './patient-contracts.js?v=fin2';   // PATIENT_CONTRACTS_V1 — вкладка «Договоры»
 import { BRANCH_BUCKET, uploadFile, signedUrl, removeFile } from '../storage.js?v=aurora20b';   // PATIENT_DOCS_TAB_V1 — same URL as service-workspace (one instance)
-import { printableSheet } from './doc-settings.js?v=sep04cut';   // PATIENT_DOCS_CLINICAL_V1 — заключения/результаты открываются брендированным бланком
+import { printableSheet } from './doc-settings.js?v=fin2';   // PATIENT_DOCS_CLINICAL_V1 — заключения/результаты открываются брендированным бланком
 // PATIENT_EDIT_REG_V1 — редактирование карты в стиле формы регистрации: те же
 // контролы (флаг-телефон, чипы пола, email с иконкой). Тот же ?v=, что в
 // admin.js → один экземпляр модуля; цикл registration↔patient-card безопасен,
 // т.к. обе стороны используют только hoisted-функции во время выполнения.
-import { radioChips, phoneInput, mailInput } from './registration.js?v=aug17f';
+import { radioChips, phoneInput, mailInput } from './registration.js?v=fin2';
 import { invoiceTotals, isVoided } from '../../shared/invoice-status.js';
 
 // Compatibility stubs. Older modules still import these names FROM patient-card
@@ -126,9 +127,13 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
     // DEPOSIT_VISIBLE_V1 — депозит виден на самой карточке, а не только внутри
     // «Баланса счёта». Кассир принял деньги — пациент обязан увидеть их там же,
     // где смотрит на долг: иначе внесённая предоплата выглядит потерянной.
-    // Читаем один раз на карточку: paintHeader() синхронный и денег не ждёт.
+    // Читаем один раз на загрузку карточки: paintHeader() синхронный и денег не ждёт.
+    // DEPOSIT_REFRESH_V1 — reload() сбрасывает прочитанное: после «Отправить в кассу»
+    // или приёма кассой шапка обязана показать новый баланс, а не тот, что был при
+    // открытии (окно «Баланс счёта» читает его заново — иначе две цифры на экране).
     let depBal = null;        // null = ещё не читали
     let depBalBusy = false;
+    let depBalGen = 0;        // ответ, начатый до reload(), не перезапишет свежий
 
     const patientId = payload.id;
     const patientStub = () => ({ id: patient?.id, full_name: patient?.full_name, mrn: patient?.mrn, phone: patient?.phone });
@@ -146,6 +151,7 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
     // ---------------------------------------------------------------------
     async function reload() {
         const token = ++fetchToken;
+        depBal = null; depBalBusy = false; depBalGen++;   // DEPOSIT_REFRESH_V1
         clear(headerEl);
         headerEl.appendChild(h('div', { class: 'card' }, h('div', { class: 'empty' }, 'Загрузка…')));
         clear(tabbarEl);
@@ -375,6 +381,26 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
             }, Icon('Edit', { size: 14 }), ' Редактировать'),
         );
 
+        // EASYMED_REVIEW clinical-visits-queue-5 — предупреждение о поведении из формы
+        // регистрации («Показывается как предупреждение каждому сотруднику,
+        // открывающему карту пациента»). Колонка появилась в миграции 121; до неё
+        // текст терялся при сохранении, и карточка его не показывала.
+        const behavior = String(p.behavior_note || '').trim();
+        const behaviorStrip = behavior ? h('div', { style: { padding: '0 20px 12px' } },
+            h('div', {
+                style: {
+                    border: '1px solid #f0d29b', background: 'var(--warn-50)', borderRadius: '10px',
+                    padding: '10px 14px', display: 'flex', gap: '8px', alignItems: 'flex-start',
+                },
+            },
+                h('span', { style: { color: 'var(--warn-700)', flex: '0 0 auto', marginTop: '1px' } }, Icon('Warning', { size: 15 })),
+                h('div', { style: { minWidth: 0 } },
+                    h('div', { style: { fontSize: '12px', fontWeight: 700, color: 'var(--warn-700)', textTransform: 'uppercase', letterSpacing: '0.04em' } }, 'Поведение / предупреждение'),
+                    h('div', { style: { fontSize: '13px', color: 'var(--ink-800)', marginTop: '2px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, behavior),
+                ),
+            ),
+        ) : null;
+
         // -- Особые отметки strip --
         const marks = [(p.allergies || '').trim(), (p.chronic_conditions || '').trim()].filter(Boolean);
         const note = (p.notes || '').trim();
@@ -488,8 +514,10 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
             // один вопрос «сколько денег у этого пациента».
             statCell('Wallet',   depWallet > 0 ? 'var(--primary-700, #0e6e5e)' : '#2563eb', 'Депозит',
                 depHidden ? '—' : (depBal ? fmtPrice(depWallet) : '…') + ' сум',
+                // DEPOSIT_STRINGS_V1 — подпись и сумма отдельными кусками: h() переводит
+                // каждую строку, а склеенную с суммой словарь не найдёт.
                 depHidden ? 'видят касса и регистратура'
-                    : depPending > 0 ? 'ждёт приёма кассой: ' + fmtPrice(depPending)
+                    : depPending > 0 ? ['ждёт приёма кассой: ', fmtPrice(depPending)]
                     : (depWallet > 0 ? 'можно оплатить услуги' : 'нет предоплаты'),
                 depWallet > 0 ? 'var(--primary-700, #0e6e5e)' : null,
                 depHidden ? null : () => openDepositModal()),
@@ -501,7 +529,7 @@ export function renderPatientCard(container, { onNavigate, payload } = {}) {
         );
 
         headerEl.appendChild(h('div', { class: 'card', style: { overflow: 'hidden', marginBottom: '14px', padding: 0 } },
-            cover, nameRow, flagsStrip, statRow,
+            cover, nameRow, behaviorStrip, flagsStrip, statRow,
         ));
     }
 
@@ -1592,7 +1620,7 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
             // отдельно, иначе регистратура ждала бы, что баланс уже вырос.
             pending.length
                 ? h('span', { class: 'muted', style: { fontSize: '12px' } },
-                    '· ждёт приёма кассой: ' + fmtPrice(pending.reduce((n, d) => n + Number(d.amount || 0), 0)) + ' сум')
+                    '· ', 'ждёт приёма кассой: ', fmtPrice(pending.reduce((n, d) => n + Number(d.amount || 0), 0)) + ' сум')
                 : null);
 
         const depBtn = h('button', { class: 'btn btn-primary btn-sm', type: 'button' },
@@ -1632,21 +1660,23 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
 
         saveBtn.addEventListener('click', async () => {
             const amount = moneyFieldValue(amountInp);
-            if (!(amount > 0)) { toast('Введите сумму депозита.', 'fail'); amountInp.focus(); return; }
+            // DEPOSIT_STRINGS_V1 — toast() и textContent не переводят: tr() здесь.
+            if (!(amount > 0)) { toast(tr('Введите сумму депозита.'), 'fail'); amountInp.focus(); return; }
             saveBtn.disabled = true;
-            saveBtn.textContent = 'Отправляем…';
+            saveBtn.textContent = tr('Отправляем…');
             try {
                 const res = await rpcDeposits('create_deposit', {
                     patient_id: patient.id, amount, notes: noteInp.value.trim(),
                 });
                 const num = (res && res.deposit && res.deposit.deposit_number) || '';
                 m.close();
-                toast('Депозит ' + num + ' на ' + fmtPrice(amount) + ' сум отправлен в кассу.', 'ok');
+                toast(tr('Депозит {no} на {sum} сум отправлен в кассу.')
+                    .replace('{no}', num).replace('{sum}', fmtPrice(amount)), 'ok');
                 reload();
             } catch (e) {
-                toast('Не удалось создать депозит: ' + (e && e.message || e), 'fail');
+                toast(tr('Не удалось создать депозит: ') + tr(String(e && e.message || e)), 'fail');
                 saveBtn.disabled = false;
-                saveBtn.textContent = 'Отправить в кассу';
+                saveBtn.textContent = tr('Отправить в кассу');
             }
         });
         amountInp.focus();
@@ -1656,16 +1686,19 @@ ${blocks || '<div style="color:#889;font-size:13px">Документ подпи�
     function loadDepositBalance() {
         if (depBal || depBalBusy || !patient) return;
         depBalBusy = true;
+        const gen = depBalGen;
         rpcDeposits('deposit_balance', { patient_id: patient.id })
             .then((b) => {
+                if (gen !== depBalGen) return;   // DEPOSIT_REFRESH_V1 — карточку уже перезагрузили
                 depBal = (b && typeof b.balance === 'number') ? b : { balance: 0, rows: [] };
                 depBalBusy = false;
                 if (patient) { paintHeader(); paintBody(); }
             })
             // Депозитов может не быть вовсе (старый сервер) — карточка работает и так.
             // Перерисовать и здесь: без этого после отказа в шапке навсегда «…».
-            // Повторного запроса не будет — depBal уже задан.
+            // Повторного запроса не будет до следующего reload() — depBal уже задан.
             .catch((e) => {
+                if (gen !== depBalGen) return;   // DEPOSIT_REFRESH_V1
                 depBal = { balance: 0, rows: [], forbidden: isForbidden(e) };
                 depBalBusy = false;
                 if (patient) { paintHeader(); paintBody(); }

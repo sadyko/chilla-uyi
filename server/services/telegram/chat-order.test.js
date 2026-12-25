@@ -78,3 +78,58 @@ test('несвязанный чат с непрочитанным тоже на�
   assert.equal(list[1].chat_id, '10');
   db.close();
 });
+
+// EASYMED_REVIEW telegram-4 — список берёт не «100 последних подключившихся», а
+// чаты по делу: сначала с непрочитанным, потом по свежести переписки.
+//
+// Раньше связки отбирались ORDER BY id DESC LIMIT 100, и только потом
+// сортировались по непрочитанному. Со 101-м подключением вопрос пациента,
+// подключившегося давно, горел в бейдже (unreadTotal считает все чаты), но не
+// попадал ни во вкладку, ни в поиск — ответить на него было негде.
+const MANY = 105;
+function manyLinks(db) {
+  const ins = db.prepare('INSERT INTO telegram_links (chat_id, phone, tg_name) VALUES (?,?,?)');
+  for (let i = 0; i < MANY; i++) ins.run(String(1000 + i), '99890' + String(1000000 + i), 'Ч' + i);
+}
+
+test('вопрос давно подключившегося пациента виден и при сотне чатов', () => {
+  const db = seed();
+  manyLinks(db);
+  // Пишет самый первый из подключившихся (наименьший id связки).
+  db.prepare(
+    `INSERT INTO telegram_messages (chat_id, direction, kind, text, created_at)
+     VALUES ('1000','in','text','analizlarim tayyormi?','2026-08-20T09:00:00Z')`).run();
+
+  const list = listChats(db, {});
+  assert.ok(list.length <= 100, 'список по-прежнему ограничен: ' + list.length);
+  assert.equal(list[0].chat_id, '1000', 'чат с непрочитанным в списке и наверху');
+  assert.equal(list[0].unread, 1);
+  db.close();
+});
+
+test('давний чат со свежей перепиской не вытесняется новыми молчащими', () => {
+  const db = seed();
+  manyLinks(db);
+  db.prepare(
+    `INSERT INTO telegram_messages (chat_id, direction, kind, text, created_at, read_at)
+     VALUES ('1001','in','text','rahmat','2026-08-20T09:00:00Z','2026-08-20T09:05:00Z')`).run();
+
+  const ids = listChats(db, {}).map((c) => c.chat_id);
+  assert.ok(ids.includes('1001'), 'прочитанная переписка не вытесняется связками без единого сообщения');
+  db.close();
+});
+
+test('«ничей» чат с непрочитанным виден и при сотне «ничьих»', () => {
+  const db = seed();
+  const msg = db.prepare(
+    `INSERT INTO telegram_messages (chat_id, direction, kind, text, created_at, read_at)
+     VALUES (?,'in','text','salom',?,?)`);
+  msg.run('9000', '2026-08-01T09:00:00Z', null);                     // давний и без ответа
+  for (let i = 1; i <= MANY; i++) msg.run(String(9000 + i), '2026-08-20T09:00:00Z', '2026-08-20T09:01:00Z');
+
+  const list = listChats(db, {});
+  const orphan = list.find((c) => c.chat_id === '9000');
+  assert.ok(orphan, 'непрочитанный «ничей» чат не отрезан лимитом');
+  assert.equal(list[0].chat_id, '9000');
+  db.close();
+});

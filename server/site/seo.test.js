@@ -110,3 +110,53 @@ test('главная: MedicalOrganization JSON-LD; FAQ: FAQPage JSON-LD с те�
     assert.match(faqHtml, /Как записаться\?/);
   } finally { server.close(); }
 });
+
+// EASYMED_REVIEW public-site-9 — sitemap отдаёт поисковику только страницы,
+// которые открываются.
+//  (а) Опубликованная запись без названия ни на одном языке (публикация пустого
+//      content разрешена) отвечает 404 на всех языках, а sitemap её перечислял.
+//  (б) Новости для sitemap брались из ленты с LIMIT 20: с 21-й публикацией самая
+//      старая выпадала из sitemap, хотя по своей ссылке открывается.
+test('sitemap.xml: записи без названия — не в sitemap, их страницы 404', async () => {
+  const { server, base, db } = await startSite(seedSite);
+  setBaseUrl(db, 'https://example.uz');
+  try {
+    const uid = db.prepare("INSERT INTO users (username, password_hash, full_name, role) VALUES ('doc3','x','Пустов Врач','doctor')").run().lastInsertRowid;
+    db.prepare("INSERT INTO website_doctors (user_id, published, slug, content) VALUES (?, 1, 'pustoy-vrach', '{}')").run(uid);
+    db.prepare("INSERT INTO website_services (service_id, published, slug, content) VALUES (2, 1, 'pustaya-usluga', '{\"ru\":{\"short_desc\":\"x\"}}')").run();
+    const dep = db.prepare("INSERT INTO departments (name, kind) VALUES ('Пустое','clinical')").run().lastInsertRowid;
+    db.prepare("INSERT INTO website_departments (department_id, published, slug, content) VALUES (?, 1, 'pustoe-otdelenie', '{}')").run(dep);
+    db.prepare(`INSERT INTO website_posts (published, slug, content, published_at)
+                VALUES (1, 'pustaya-novost', '{"ru":{"excerpt":"x"}}', '2026-01-02T00:00:00Z')`).run();
+    invalidateContentCache();
+
+    const xml = await (await fetch(base + '/sitemap.xml')).text();
+    for (const p of ['doctors/pustoy-vrach', 'services/pustaya-usluga', 'departments/pustoe-otdelenie', 'news/pustaya-novost']) {
+      for (const lang of ['uz', 'ru', 'en']) {
+        const res = await fetch(`${base}/${lang}/${p}`);
+        assert.equal(res.status, 404, `/${lang}/${p} — 404, названия нет`);
+      }
+      assert.ok(!xml.includes(`/${p}<`), `${p} не попадает в sitemap`);
+    }
+    assert.match(xml, /<loc>https:\/\/example\.uz\/en\/doctors\/aliev-sherzod<\/loc>/,
+      'запись с названием на одном языке остаётся во всех языках (как и её страницы)');
+  } finally { server.close(); }
+});
+
+test('sitemap.xml: все опубликованные новости, а не 20 последних', async () => {
+  const { server, base, db } = await startSite(seedSite);
+  setBaseUrl(db, 'https://example.uz');
+  try {
+    const ins = db.prepare(`INSERT INTO website_posts (published, slug, content, published_at)
+                            VALUES (1, ?, ?, ?)`);
+    for (let i = 1; i <= 22; i++) {
+      ins.run(`post-${i}`, JSON.stringify({ ru: { title: `Новость ${i}` } }), `2026-01-${String(i).padStart(2, '0')}T08:00:00Z`);
+    }
+    invalidateContentCache();
+    const xml = await (await fetch(base + '/sitemap.xml')).text();
+    for (let i = 1; i <= 22; i++) {
+      assert.ok(xml.includes(`<loc>https://example.uz/ru/news/post-${i}</loc>`), `post-${i} в sitemap`);
+    }
+    assert.equal((await fetch(base + '/ru/news/post-1')).status, 200, 'самая старая новость открывается');
+  } finally { server.close(); }
+});

@@ -5,8 +5,14 @@ import { serviceBySlug, doctorBySlug } from './content.js';
 import { bumpDailyStat } from './analytics.js'; // WEBSITE_V1 (задача W3-2) — свёртка 'requests'
 import { phoneKey } from '../../public/js/admin/views/crm-phone-match.js'; // тот же приём, что в db/phone-key.js
 import { notifyNewRequest } from './notify.js'; // WEBSITE_V1 (задача W3-5) — уведомление в Telegram
+import { today } from '../services/domain/day.js'; // EASYMED_REVIEW public-site-7 — день клиники
 
-const err = (status, code, message) => Object.assign(new Error(message), { status, code });
+// field — какое поле не прошло проверку ('name' | 'phone'): по нему app.js
+// показывает форме без JS причину словами словаря сайта на языке формы, а не
+// английский message (EASYMED_REVIEW public-site-1). У этих двух отказов и свой
+// code (name_required, phone_invalid): по нему site.js выбирает текст формы с JS
+// (EASYMED_REVIEW public-site-6).
+const err = (status, code, message, field) => Object.assign(new Error(message), { status, code, field });
 
 export function handleRequest(db, body, meta) {
   const type = ['appointment', 'contact', 'callback'].includes(body.type) ? body.type : null;
@@ -15,9 +21,9 @@ export function handleRequest(db, body, meta) {
   // с JSON-контрактом задачи 10 (full_name) у них никогда не было и трогать
   // их разметку эта задача не должна; поэтому full_name принимает оба имени.
   const fullName = String(body.full_name || body.name || '').trim().slice(0, 200);
-  if (!fullName) throw err(400, 'bad_request', 'Name is required.');
+  if (!fullName) throw err(400, 'name_required', 'Name is required.', 'name');
   const phoneRaw = String(body.phone || '').trim().slice(0, 32);
-  if (phoneKey(phoneRaw).length < 7) throw err(400, 'bad_request', 'Phone is invalid.');
+  if (phoneKey(phoneRaw).length < 7) throw err(400, 'phone_invalid', 'Phone is invalid.', 'phone');
   const message = String(body.message || '').trim().slice(0, 2000);
   const email = String(body.email || '').trim().slice(0, 200);
   const day = new Date().toISOString().slice(0, 10);
@@ -29,11 +35,16 @@ export function handleRequest(db, body, meta) {
   // (NULL), а не 400: дата необязательна, ломать всю заявку из-за неё нет
   // смысла. Верхняя граница (+6 месяцев) — та же защита от абсурда с другой
   // стороны, без привязки к реальному горизонту записи клиники.
-  const maxDateObj = new Date();
-  maxDateObj.setUTCMonth(maxDateObj.getUTCMonth() + 6);
-  const maxDay = maxDateObj.toISOString().slice(0, 10);
+  //
+  // EASYMED_REVIEW public-site-7 — обе границы считаются от дня КЛИНИКИ, как
+  // min у поля даты (appointment.js) и «сегодня» колл-центра: по UTC с 00:00 до
+  // 04:59 по Ташкенту вчерашний день проходил как сегодняшний и ложился в CRM
+  // прошедшей датой. day выше остаётся UTC — это соль ip_hash и день свёртки
+  // аналитики (analytics.js считает свои дни по UTC).
+  const clinicDay = today(db);
+  const maxDay = db.prepare("SELECT date(?, '+6 months') d").get(clinicDay).d;
   let date = /^\d{4}-\d{2}-\d{2}$/.test(body.preferred_date || '') ? body.preferred_date : null;
-  if (date && (date < day || date > maxDay)) date = null;
+  if (date && (date < clinicDay || date > maxDay)) date = null;
   const time = ['morning', 'afternoon', 'evening'].includes(body.preferred_time) ? body.preferred_time : '';
   const lang = ['uz', 'ru', 'en'].includes(body.lang) ? body.lang : '';
   const svc = body.service ? serviceBySlug(db, String(body.service)) : undefined;

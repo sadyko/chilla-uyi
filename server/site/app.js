@@ -17,7 +17,7 @@ import { renderServices, renderService } from './render/services.js';
 import { renderDepartments, renderDepartment } from './render/departments.js';
 import { renderAbout, renderContact, renderFaq, renderLegal } from './render/static-pages.js';
 import { renderNews, renderPost } from './render/news.js';
-import { renderAppointment, renderThanks } from './render/appointment.js';
+import { renderAppointment, renderThanks, renderRequestError } from './render/appointment.js';
 import { handleRequest } from './requests.js';
 import { rateLimit } from './rate-limit.js';
 import { recordBeacon, parseCookies, beaconLimiter } from './analytics.js';
@@ -29,6 +29,15 @@ const ROOT = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.ur
 
 export function siteError(res, status, code, message) {
   return res.status(status).json({ error: { code, message } });
+}
+
+// EASYMED_REVIEW public-site-1 — куда ведёт «Вернуться к форме» со страницы
+// ошибки заявки без JS. Поле page формы приходит от посетителя, поэтому ссылкой
+// становится только путь этого же сайта с языком в начале (как его пишут
+// hiddenFields() страниц); всё прочее — главная языка формы.
+function formBackPath(page, lang) {
+  const p = typeof page === 'string' ? page : '';
+  return /^\/(?:uz|ru|en)(?:\/[\w\-.~%]*)*$/.test(p) && !p.includes('//') ? p : `/${lang}/`;
 }
 
 // Fix 1 (W4, launch-gate review) — CSP по умолчанию максимально строгая (ни
@@ -192,6 +201,13 @@ export function createSiteApp(db, opts = {}) {
     express.json({ limit: '32kb' }),
     express.urlencoded({ extended: false, limit: '32kb' }),
     (req, res) => {
+      // Форма без JS ждёт страницу, fetch-клиент (site.js) — JSON. Считается до
+      // handleRequest: ответ на ошибку тоже зависит от того, кто спрашивает.
+      const accept = String(req.headers.accept || '');
+      const contentType = String(req.headers['content-type'] || '');
+      const isNoJsFormPost = !accept.includes('application/json') &&
+        contentType.includes('application/x-www-form-urlencoded');
+      const lang = LANGS.includes(req.body?.lang) ? req.body.lang : DEFAULT_LANG;
       try {
         // W3-2 — куку wsid читаем тем же парсером, что и маячок (app.js не
         // должен заводить второй способ разбора Cookie): заявка без куки
@@ -199,21 +215,19 @@ export function createSiteApp(db, opts = {}) {
         // requests.js трактует это как «не связано», а не как ошибку.
         const c = parseCookies(req.headers.cookie || '');
         const out = handleRequest(db, req.body || {}, { ip: req.ip, ua: req.headers['user-agent'] || '', wsid: c.wsid });
-        const accept = String(req.headers.accept || '');
-        const contentType = String(req.headers['content-type'] || '');
-        const isNoJsFormPost = !accept.includes('application/json') &&
-          contentType.includes('application/x-www-form-urlencoded');
-        if (isNoJsFormPost) {
-          const lang = LANGS.includes(req.body?.lang) ? req.body.lang : DEFAULT_LANG;
-          return res.redirect(303, `/${lang}/appointment/thanks`);
-        }
+        if (isNoJsFormPost) return res.redirect(303, `/${lang}/appointment/thanks`);
         res.json({ data: out });
       } catch (e) {
         // Доверяем только ошибкам с err(status, code, message) из requests.js —
         // у них status ЧИСЛО. Всё остальное (например "database is locked" от
         // better-sqlite3) — неожиданный сбой: наружу уходит непрозрачное 500,
         // а подробности — только в лог.
-        if (typeof e?.status === 'number') {
+        if (typeof e?.status === 'number' && isNoJsFormPost && e.status < 500) {
+          // EASYMED_REVIEW public-site-1 — форме без JS отвечаем страницей
+          // сайта на языке формы, а не голым английским JSON.
+          res.status(e.status).type('html')
+            .send(renderRequestError(db, lang, e.field, formBackPath(req.body?.page, lang)));
+        } else if (typeof e?.status === 'number') {
           siteError(res, e.status, e.code || 'bad_request', e.message || 'Invalid request.');
         } else {
           console.error('[site request]', e);

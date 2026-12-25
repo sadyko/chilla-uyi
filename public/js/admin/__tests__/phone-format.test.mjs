@@ -1,9 +1,17 @@
 // PHONE_INPUT_V1 — the rules every phone field in the app now shares.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import * as phoneFormat from '../phone-format.js';
+
+const {
     DEFAULT_COUNTRY, detectCountry, phoneDigits, isCodeOnly, formatPhone, fmtPhone, countryByIso,
-} from '../phone-format.js';
+} = phoneFormat;
+// EASYMED_REVIEW client-shell-6 — read through the namespace so the older tests
+// above still run (and the new ones fail on their assertion) before it exists.
+const phoneDigitsIntl = (v) => {
+    assert.equal(typeof phoneFormat.phoneDigitsIntl, 'function', 'phone-format.js exports phoneDigitsIntl');
+    return phoneFormat.phoneDigitsIntl(v);
+};
 
 test('the default country is Uzbekistan', () => {
     assert.equal(DEFAULT_COUNTRY.iso, 'UZ');
@@ -67,4 +75,38 @@ test('isCodeOnly does not blank a short number from an unlisted country', () => 
 test('fmtPhone renders the code alone when there is no national part', () => {
     assert.equal(fmtPhone(countryByIso('UZ'), ''), '+998');
     assert.equal(fmtPhone(countryByIso('UZ'), '90'), '+998 90');
+});
+
+// EASYMED_REVIEW client-shell-6 — a card saved with the local form «900000011»
+// (nine digits, no «+») used to come back as a Turkish number «+90 000 001 1»,
+// 93… as Afghanistan, 97… as the UAE, 77… as Kazakhstan: the longest code at the
+// start of the digits won. Nine digits without «+» are an Uzbek national number.
+test('formatPhone reads nine digits without «+» as a local Uzbek number', () => {
+    assert.equal(formatPhone('900000011'), '+998 90 000 00 11');
+    assert.equal(formatPhone('930000022'), '+998 93 000 00 22');
+    assert.equal(formatPhone('971000033'), '+998 97 100 00 33');
+    assert.equal(formatPhone('771000044'), '+998 77 100 00 44');
+    assert.equal(formatPhone('880000055'), '+998 88 000 00 55');
+    assert.equal(formatPhone('330000066'), '+998 33 000 00 66');
+    assert.equal(formatPhone('90 000 00 11'), '+998 90 000 00 11');   // typed with spaces
+    assert.equal(formatPhone('90-000-00-11'), '+998 90 000 00 11');
+});
+
+test('phoneDigitsIntl adds the Uzbek code only to a nine-digit local number', () => {
+    assert.equal(phoneDigitsIntl('900000011'), '998900000011');
+    assert.equal(phoneDigitsIntl('90 000 00 11'), '998900000011');
+    assert.equal(phoneDigitsIntl('+998 90 000 00 11'), '998900000011');   // already international
+    assert.equal(phoneDigitsIntl('998900000011'), '998900000011');        // code already there
+    assert.equal(phoneDigitsIntl('+90 000 001 1'), '900000011');          // «+» means: as typed
+    assert.equal(phoneDigitsIntl(''), '');
+    assert.equal(phoneDigitsIntl(null), '');
+});
+
+test('a number written with «+» or with its country code is left as it is', () => {
+    assert.equal(formatPhone('+998 90 000 00 11'), '+998 90 000 00 11');
+    assert.equal(formatPhone('998900000011'), '+998 90 000 00 11');
+    assert.equal(formatPhone('+900000011'), '+90 000 001 1');         // «+» typed: Turkey, as asked
+    assert.equal(formatPhone('+77100004455'), '+7 710 000 44 55');     // Kazakhstan with «+»
+    assert.equal(formatPhone('79161234567'), '+7 916 123 45 67');     // 11 digits: not local
+    assert.equal(formatPhone('90000001'), '+90 000 001');             // 8 digits: not a local number
 });

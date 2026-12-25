@@ -133,16 +133,20 @@ test('patients import: columns the table does not have are dropped silently — 
 
   const ins = await db(base, cookie, {
     table: 'patients', op: 'insert', returning: true, single: 'single',
-    values: { full_name: 'Ghost Column', last_name: 'Ghost', first_name: 'Column', passport_number: 'AB1234567', region: 'Tashkent', district: 'Yunusobod' },
+    values: { full_name: 'Ghost Column', last_name: 'Ghost', first_name: 'Column', passport_number: 'AB1234567', region: 'Tashkent', district: 'Yunusobod', shoe_size: '42', favourite_colour: 'teal' },
   });
   assert.equal(ins.status, 200);
   // This is the trap: the write succeeds and the data is gone. The importer
   // config must therefore not advertise these columns.
-  assert.equal(ins.json.data.region, undefined);
-  assert.equal(ins.json.data.district, undefined);
+  assert.equal(ins.json.data.shoe_size, undefined);
+  assert.equal(ins.json.data.favourite_colour, undefined);
   // PATIENT_PASSPORT_V1 (mig 109) — passport_number used to be one of the ghosts;
   // now it is a real column and the value must survive.
   assert.equal(ins.json.data.passport_number, 'AB1234567');
+  // EASYMED_REVIEW clinical-visits-queue-5 (mig 121) — region and district were
+  // ghosts too (the registration form sent them); now they are real columns.
+  assert.equal(ins.json.data.region, 'Tashkent');
+  assert.equal(ins.json.data.district, 'Yunusobod');
 });
 
 test('patients export/import round-trip: re-importing by MRN updates instead of duplicating', async (t) => {

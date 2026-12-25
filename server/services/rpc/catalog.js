@@ -11,12 +11,19 @@
 // So deletion is conditional, and the condition is history:
 //
 //   BLOCKED  — the service appears in a visit, an invoice, an inpatient stay, a
-//              printed queue ticket, a lab panel, or a CRM lead. These are
-//              records of things that happened; the caller is told what is
+//              printed queue ticket, a lab panel, a CRM lead (or one of its
+//              service lines), a website request or website card, or a doctor's
+//              recommendation for a patient. These are records of things that
+//              happened (or content someone wrote); the caller is told what is
 //              holding the service and pointed at deactivation instead.
 //   ALLOWED  — nothing references it but pure configuration (a doctor's rate
-//              for it, a "recommended service" link). Those rows exist only to
-//              describe the service, so they go with it, in one transaction.
+//              for it). Those rows exist only to describe the service, so they
+//              go with it, in one transaction.
+//
+// EASYMED_REVIEW settings-catalog-2/-5 — every table with a foreign key to
+// services.id must be in one of the two lists below (catalog.test.js checks it):
+// a table in neither made the check say «deletable» and the DELETE then fail with
+// a bare FOREIGN KEY error (500 «RPC failed.»).
 //
 // Deactivation is not a lesser outcome — it is the correct one for a used
 // service, and stays available from the same modal.
@@ -38,10 +45,17 @@ const HISTORY_REFS = [
   { table: 'service_queue_tickets', label: 'талоны очереди' },
   { table: 'lab_panels',            label: 'лабораторные панели' },
   { table: 'crm_requests',          label: 'заявки CRM' },
+  // A lead's second and later services live here, not in crm_requests.service_id.
+  { table: 'crm_request_services',  label: 'заявки CRM (услуги)' },
+  { table: 'website_requests',      label: 'заявки с сайта' },
+  { table: 'website_services',      label: 'карточка на сайте' },
+  // A doctor's order for a patient (who, from which visit, notes, status) —
+  // clinical history, not configuration.
+  { table: 'recommended_services',  label: 'рекомендации врача' },
 ];
 
 // Pure configuration ABOUT the service — meaningless once it is gone.
-const CONFIG_REFS = ['doctor_rates', 'recommended_services'];
+const CONFIG_REFS = ['doctor_rates'];
 
 /**
  * delete_service — hard-delete a service that has no history.
@@ -122,7 +136,8 @@ export function serviceDeleteCheck(db, args, user) {
 // выборе отделения.
 //
 // Просто открыть delete нельзя. На отделение ссылаются услуги, сотрудники,
-// должности и заявки на закупку; при foreign_keys = ON база откажет невнятной
+// должности, заявки на закупку, карточка на сайте и заявки с сайта; при
+// foreign_keys = ON база откажет невнятной
 // ошибкой FOREIGN KEY constraint failed, а если ссылки обнулить — 25 услуг тихо
 // останутся без отделения, и никто не узнает, когда это случилось.
 //
@@ -136,6 +151,11 @@ const DEPARTMENT_REFS = [
   { table: 'users',                  label: 'сотрудники' },
   { table: 'positions',              label: 'должности' },
   { table: 'purchase_requisitions',  label: 'заявки на закупку' },
+  // EASYMED_REVIEW settings-catalog-7 — сайт тоже ссылается на отделение. Без этих
+  // двух проверка говорила «можно удалить», а DELETE падал на внешнем ключе (500).
+  // catalog.department.test.js сверяет список со всеми внешними ключами на departments.
+  { table: 'website_departments',    label: 'карточка на сайте' },
+  { table: 'website_requests',       label: 'заявки с сайта' },
 ];
 
 function departmentRefCounts(db, id) {

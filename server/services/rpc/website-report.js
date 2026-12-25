@@ -19,15 +19,18 @@
 // request_statuses/crm_outcomes/peak_hours/peak_weekdays).
 //
 // Источники:
-//   kpis (кроме appointment_requests) / by_day / top_pages / sources /
+//   kpis.sessions/pageviews / by_day.sessions/pageviews / top_pages / sources /
 //     devices — из website_stats_daily (суточные свёртки задачи W3-2):
-//     'sessions'/'pageviews'/'requests' (key=''), 'pageviews_by_path',
-//     'sessions_by_source', 'sessions_by_device' (key=разрез). Свёртка
-//     'requests' уже исключает спам на записи (server/site/requests.js
-//     бампает её только если !isSpam) — отдельно спам можно не фильтровать.
-//   appointment_requests / request_types / request_statuses / peak_hours /
-//     peak_weekdays — напрямую из website_requests (свёртки не различают
-//     тип/статус/час), спам (status='spam') исключается явно везде.
+//     'sessions'/'pageviews' (key=''), 'pageviews_by_path',
+//     'sessions_by_source', 'sessions_by_device' (key=разрез).
+//   kpis.requests (и conversion_pct) / by_day.requests / appointment_requests /
+//     request_types / request_statuses / peak_hours / peak_weekdays — напрямую
+//     из website_requests, спам (status='spam') исключается явно везде.
+//     Свёртку 'requests' (server/site/requests.js бампает её при приёме, если
+//     !isSpam) отчёт не читает (EASYMED_REVIEW website-admin-3): её не меняет
+//     «Спам», поставленный или снятый сотрудником, и KPI расходился с разрезами.
+//     website_requests не чистится по сроку, так что живой счёт за любой
+//     прошлый период тот же.
 //   crm_outcomes — crm_requests, ДО которых дошли заявки сайта диапазона
 //     (JOIN по website_requests.crm_request_id, source='website',
 //     фильтр периода — по created_at ЗАЯВКИ, не лида).
@@ -65,15 +68,18 @@ function addUtcDays(day, delta) {
 function resolveRange(args) {
   const a = args || {};
   const hasTo = a.to !== undefined && a.to !== null && a.to !== '';
+  // EASYMED_REVIEW website-admin-9 — ошибки — русские ключи словаря (i18n-strings.js):
+  // вид показывает их через tr(), и на en/uz они переводятся, а не встают английским
+  // текстом в любой экран. «с»/«по» — подписи полей периода в «Отчёте по сайту».
   const to = hasTo ? a.to : utcToday();
-  if (!isValidDate(to)) throw new RpcError('to must be a YYYY-MM-DD date.', 400);
+  if (!isValidDate(to)) throw new RpcError('Дата «по» должна быть в формате ГГГГ-ММ-ДД.', 400);
 
   const hasFrom = a.from !== undefined && a.from !== null && a.from !== '';
   // По умолчанию — последние 30 дней включительно, считая от to.
   const from = hasFrom ? a.from : addUtcDays(to, -29);
-  if (!isValidDate(from)) throw new RpcError('from must be a YYYY-MM-DD date.', 400);
+  if (!isValidDate(from)) throw new RpcError('Дата «с» должна быть в формате ГГГГ-ММ-ДД.', 400);
 
-  if (from > to) throw new RpcError('from must not be after to.', 400);
+  if (from > to) throw new RpcError('Дата «с» не может быть позже даты «по».', 400);
   return { from, to };
 }
 
@@ -185,7 +191,13 @@ export function websiteReport(db, args, _user) {
   // --- kpis ---------------------------------------------------------------
   const sessions = sumStat(db, 'sessions', from, to);
   const pageviews = sumStat(db, 'pageviews', from, to);
-  const requests = sumStat(db, 'requests', from, to);
+  // EASYMED_REVIEW website-admin-3 — заявки считаем вживую (как разрезы ниже), а не
+  // свёрткой 'requests': та бампается один раз при приёме, и «Спам», поставленный
+  // или снятый сотрудником, её не меняет — KPI расходился с типами и статусами.
+  const requests = db.prepare(`
+    SELECT COUNT(*) AS n FROM website_requests
+     WHERE status <> 'spam' AND ${IN_UTC_RANGE('created_at')}
+  `).get(from, to).n;
   const appointmentRow = db.prepare(`
     SELECT COUNT(*) AS n FROM website_requests
      WHERE type = 'appointment' AND status <> 'spam' AND ${IN_UTC_RANGE('created_at')}
@@ -209,7 +221,11 @@ export function websiteReport(db, args, _user) {
   // --- by_day: непрерывный, обнулённый по всему диапазону ------------------
   const sessByDay = statByDay(db, 'sessions', from, to);
   const pvByDay = statByDay(db, 'pageviews', from, to);
-  const reqByDay = statByDay(db, 'requests', from, to);
+  const reqByDay = new Map(db.prepare(`
+    SELECT date(created_at) AS day, COUNT(*) AS n FROM website_requests
+     WHERE status <> 'spam' AND ${IN_UTC_RANGE('created_at')}
+     GROUP BY day
+  `).all(from, to).map((r) => [r.day, r.n]));
   const by_day = eachDay(from, to).map((day) => ({
     day,
     sessions: sessByDay.get(day) || 0,

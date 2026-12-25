@@ -291,7 +291,9 @@ test('сводка отдаёт ключи строк — иначе кнопк�
   const db = seedReferral();
   const sum = runReport(db, { kind: 'referrals', from: FROM, to: TO }, user);
   assert.equal(sum.row_ids.length, sum.rows.length, 'ключ на каждую строку');
-  assert.deepEqual(sum.row_ids, sum.rows.map((r) => r[0]), 'ключ — имя источника');
+  // EASYMED_REVIEW crm-marketing-medreps-6 — ключ — id источника (у тёзок имя одно).
+  const idOf = (name) => db.prepare('SELECT id FROM referral_sources WHERE name = ?').get(name).id;
+  assert.deepEqual(sum.row_ids, sum.rows.map((r) => idOf(r[0])), 'ключ — id источника этой строки');
 });
 
 test('итог печатается под колонкой «Вознаграждение», а не под статусом', () => {

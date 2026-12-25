@@ -85,9 +85,12 @@ async function fetchAndPaint() {
     const token = ++lastFetchToken;
     setLoadingRow();
     try {
+        // EASYMED_REVIEW clinical-visits-queue-7 — новые сверху. По возрастанию
+        // limit(200) отдавал 200 САМЫХ СТАРЫХ визитов, и в клинике с историей
+        // больше 200 сегодняшнего пациента в списке не было. Счётчик — все визиты.
         const { data, error, count } = await supabase.from('visits')
             .select('*, patients(full_name,mrn,phone), doctor(full_name)', { count: 'exact' })
-            .order('visit_date', { ascending: true })
+            .order('visit_date', { ascending: false })
             .limit(200);
         if (token !== lastFetchToken) return;   // a newer fetch already landed
         if (error) {

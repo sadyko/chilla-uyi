@@ -20,10 +20,10 @@ import {
     openSectionImporter,
     downloadSectionSample,
     exportRowsToExcel,
-} from './section-import-export.js?v=aug17e';
+} from './section-import-export.js?v=fin2';
 import { openEmployeeEditor } from './employee-editor.js?v=fin2';
 import { renderItemsLedger } from './items-ledger.js?v=ledger3';   // ITEMS_LEDGER_V1
-import { phoneInput, isCodeOnly } from '../phone-input.js?v=ph1';
+import { phoneInput, isCodeOnly } from '../phone-input.js?v=fin2';
 
 const state = {
     sectionKey:    null,

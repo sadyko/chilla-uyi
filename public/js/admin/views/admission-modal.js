@@ -22,9 +22,9 @@
 import { supabase } from '../../supabase.js';
 import { isAccommodationLine, ACCOMMODATION_LABEL } from '../../shared/accommodation-line.js';   // ACCOMMODATION_AS_SERVICE_V1
 import { h, Icon, Tag, StatusTag, toast, clear, avColor, initials } from '../ui.js';
-import { openServicePickerModal } from './service-picker-modal.js?v=aug17e';
-import { openItemPickerModal } from './item-picker-modal.js?v=billoptin1';   // DISPENSE_ITEM_V1
-import { creditCashbackOnPaid } from './cashback.js?v=cb1';
+import { openServicePickerModal } from './service-picker-modal.js?v=fin2';
+import { openItemPickerModal } from './item-picker-modal.js?v=fin2';   // DISPENSE_ITEM_V1
+import { creditCashbackOnPaid } from './cashback.js?v=fin2';
 import { canDelete } from '../permissions.js';
 
 let active = null;

@@ -221,7 +221,7 @@ export function renderTrialBanner(clinic) {
     cta.textContent = isExpired ? 'Restore access' : 'Lock in plan';
     cta.addEventListener('click', () => {
         // Lazy-load — the trial banner ships small; modal loads on demand.
-        import('./upgrade-modal.js').then(m => m.openUpgradeModal()).catch(err => {
+        import('./upgrade-modal.js?v=fin2').then(m => m.openUpgradeModal()).catch(err => {
             console.error('[trial-banner] failed to open upgrade modal', err);
             // Fallback so the user is never stranded.
             window.location.href = 'mailto:hello@easymed.uz?subject=Upgrade%20my%20clinic%20-%20' + encodeURIComponent(clinic.slug || '');

@@ -93,6 +93,28 @@ export async function completeFirstLoginReset(newPassword) {
     return { ok: true };
 }
 
+// EASYMED_REVIEW client-shell-3 — «Сменить пароль» (admin.js openChangePasswordModal).
+// POST /api/auth/password with the CURRENT password and the new one. The local
+// supabase.auth.updateUser shim was never wired to the server (it always answered
+// «not supported»), so the change never happened. Never throws: returns { ok: true }
+// or { error: { code, message } } — codes wrong_password | weak_password | locked |
+// bad_request, or network when the server could not be reached.
+export async function changeOwnPassword(currentPassword, newPassword) {
+    try {
+        const res = await fetch('/api/auth/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ current_password: String(currentPassword ?? ''), new_password: String(newPassword ?? '') }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) return { error: (json && json.error) || { code: 'failed', message: 'HTTP ' + res.status } };
+        return { ok: true };
+    } catch (e) {
+        return { error: { code: 'network', message: String((e && e.message) || e) } };
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Logout — single source of truth. Calls Supabase Auth and lets its own
 // listener clear the app state (see supabase.js onAuthStateChange).

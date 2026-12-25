@@ -57,7 +57,7 @@ test('узбекские подписи листа — с бумажной фо�
   assert.equal(STRINGS['Днём'].uz, 'Kun');
   assert.equal(STRINGS['Ночью'].uz, 'Tun');
   assert.equal(STRINGS['{n}-й день'].uz, '{n}-kun');
-  assert.equal(STRINGS['Боль 0–10'].uz, "Og'riq darajasi 0–10");
+  assert.equal(STRINGS['Боль 0–10'].uz, 'Ogʻriq darajasi 0–10');   // EASYMED_REVIEW client-i18n-6 — ʻ, не прямой апостроф
 });
 
 test('в словаре не осталось строк от снятой привязки ребёнка к матери', () => {

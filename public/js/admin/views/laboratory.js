@@ -31,17 +31,17 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, fmtDate, fmtDateTime, field, avColor, initials } from '../ui.js';
-import { printBarcodeLabel } from './lab-barcode.js';
-import { printableSheet } from './doc-settings.js?v=sep04cut';   // same URL as patient-card/service-workspace (one instance)
+import { printBarcodeLabel } from './lab-barcode.js?v=fin2';
+import { printableSheet } from './doc-settings.js?v=fin2';   // same URL as patient-card/service-workspace (one instance)
 import { canDelete } from '../permissions.js';
 // ?v= is required here, not decorative: this module gained selectOptionsFor, and a
 // browser holding the older cached copy would fail the named import and blank the view.
 import { pluralRu, groupLabRows, selectOptionsFor } from './lab-grouping.js?v=labsel1';   // LAB_GROUP_V1 / LAB_SELECT_OPTIONS_V1 — pure helpers, unit-tested separately
 import { isLabService, deptKindMap, typeNameMap } from './lab-service.js';
 import { labFlagCell, labPosFor, fmtDMY, labSexRu, labRefText, matchResultsToAnalytes, labAccession, labIssueDates, labMaxDate,
-         namedRangeCell, ageYears } from './lab-doc.js?v=labshared1';
-import { analyteIndex, resolveAnalyte, resolveAnalyteWhy, nk } from './lab-analyte-index.js?v=labshared1';   // LAB_BLANK_DESIGNED_V1
-import { openLabInbox, inboxCount } from './lab-inbox.js?v=liscompact1';   // LIS_INGEST_V1
+         namedRangeCell, ageYears } from './lab-doc.js?v=fin2';
+import { analyteIndex, resolveAnalyte, resolveAnalyteWhy, nk } from './lab-analyte-index.js?v=fin2';   // LAB_BLANK_DESIGNED_V1
+import { openLabInbox, inboxCount } from './lab-inbox.js?v=fin2';   // LIS_INGEST_V1
 import { openLabDevices } from './lab-devices.js?v=lisv3';   // LIS_DEVICES_V1
 import { LAB_INBOX_ROLES, LAB_DEVICE_ROLES, holdsAnyRole } from '../../shared/lab-access.js';   // LAB_ACCESS_V1
 
@@ -333,7 +333,10 @@ async function fetchAndPaint() {
             const parts = await Promise.all(chunks.map((ids) =>
                 supabase.from('lab_results')
                     // LIS_INGEST_V1 — source: это число набрал прибор или человек.
-                    .select('id,visit_service_id,parameter,value,unit,flag,notes,entered_at,source')
+                    // EASYMED_REVIEW lab-diagnostics-5 — число и норма нужны бланку
+                    // и окну проверки: без них низкий «критич.» печатался как H, метка
+                    // на полоске не рисовалась, а норма из результата — «—».
+                    .select('id,visit_service_id,parameter,value,numeric_value,unit,reference_range,ref_low,ref_high,flag,notes,entered_at,source')
                     .in('visit_service_id', ids).limit(100000)));
             if (token !== lastFetchToken) return;
             for (const part of parts) {
@@ -1132,19 +1135,32 @@ function wsAnalyteLine(e, onRemove) {
     return row;
 }
 
+// EASYMED_REVIEW lab-diagnostics-6 — неоплаченный анализ ('added') в листе только
+// виден: ни полей значения, ни заключения. Раньше поля были, «Сохранить всё»
+// сохранял их, и заказ до оплаты уходил в 'resulted', а «Подтвердить» выдавал его.
+// Так же, как actionButtons: для 'added' действий нет.
+const wsEditable = (section) => section.panel.status !== 'added';
+
 // One analysis = one section in the worksheet.
 function wsSection(section) {
     const p = section.panel;
     const svc = p.services || {};
+    const editable = wsEditable(section);
     const listEl = h('div', { class: 'le-list' });
     function renderRows() {
         clear(listEl);
         section.entries.forEach((e, i) => listEl.appendChild(wsAnalyteLine(e, () => { section.entries.splice(i, 1); renderRows(); })));
     }
-    renderRows();
+    if (editable) renderRows();
 
     const interpEl = h('textarea', { rows: '2', placeholder: 'Заключение по этой панели (необязательно)' });
-    section.interpEl = interpEl;
+    // EASYMED_REVIEW lab-diagnostics-7 — заключение листа и «Комментарий» окна одного
+    // анализа — одно поле (lab_results.notes), и сервер пишет его во все строки
+    // заказа. Пустое поле стирало сохранённый комментарий: подставляем его, как
+    // окно одного анализа (openResultsModal).
+    const prevNote = (state.resultsByVs[p.id] || []).find((x) => x.notes);
+    interpEl.value = prevNote ? prevNote.notes : '';
+    section.interpEl = editable ? interpEl : null;
 
     const st = ST[p.status] || { label: p.status || '—', kind: '' };
     const collectSlot = h('span');
@@ -1171,7 +1187,8 @@ function wsSection(section) {
             h('span', { style: { flex: 1 } }),
             collectSlot,
         ),
-        h('div', { class: 'lw-sec-body' },
+        // Неоплаченный — только шапка с «Ожидает кассу».
+        !editable ? null : h('div', { class: 'lw-sec-body' },
             h('div', { class: 'le-head' },
                 h('span', null, 'Показатель'), h('span', { style: { textAlign: 'center' } }, 'Значение'),
                 h('span', null, 'Ед.'), h('span', null, 'Норма'), h('span', { style: { textAlign: 'center' } }, 'Флаг'), h('span', null, ''),
@@ -1259,6 +1276,7 @@ async function openPatientWorksheet(g, patient) {
         let saved = 0;
         try {
             for (const section of sections) {
+                if (!wsEditable(section)) continue;   // lab-diagnostics-6 — до оплаты не сохраняем
                 const rows = section.entries
                     .filter(e => String((e.input && e.input.value) || '').trim() !== '')
                     .map(wsRowPayload);

@@ -39,12 +39,19 @@ export function extractFrames(buf) {
       return [out, rest.length > MAX_MESSAGE_BYTES ? rest.slice(-1024) : rest];
     }
     const end = rest.indexOf(FS, start + 1);
-    if (end === -1 || rest[end + 1] !== CR) {
+    // Ждём только пока кадр не дочитан: нет 0x1C, или 0x1C — последний байт и CR
+    // ещё в пути.
+    if (end === -1 || end + 1 >= rest.length) {
       if (rest.length - start > MAX_MESSAGE_BYTES) return [out, Buffer.alloc(0), 'oversize'];
       return [out, rest.slice(start)];
     }
     out.push(rest.slice(start + 1, end).toString('utf8'));
-    rest = rest.slice(end + 2);
+    // EASYMED_REVIEW lab-diagnostics-9 — после 0x1C не 0x0D (переходник прислал LF
+    // вместо CR): кадр всё равно принимаем и идём дальше со следующего байта.
+    // Раньше extractFrames ждал CR на этом же 0x1C вечно, и все следующие верные
+    // кадры соединения лежали без ответа, пока буфер не дорастал до 256 КБ и не
+    // сбрасывался целиком одним AR.
+    rest = rest.slice(rest[end + 1] === CR ? end + 2 : end + 1);
   }
 }
 

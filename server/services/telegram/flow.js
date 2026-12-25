@@ -56,6 +56,12 @@ const T = {
   pickPatient: ['👨‍👩‍👧 Bu raqamga bir nechta bemor biriktirilgan. Kimning hujjatlarini ko‘rsatay?',
                 'На этом номере записаны несколько человек. Чьи документы показать?'].join('\n'),
 
+  // EASYMED_REVIEW telegram-1 — ответ на подтверждённый номер. Ключа не было
+  // вовсе: сообщение уходило без текста, Telegram отвечал 400, и выбор пациента
+  // не наступал. Это же сообщение возвращает постоянное меню — клавиатура
+  // «Отправить номер» одноразовая.
+  linked: '✅ Raqam tasdiqlandi · Номер подтверждён',
+
   yourDocs: 'Hujjatlaringiz · Ваши документы',
   building: 'Hujjat tayyorlanmoqda… · Готовлю документ…',
 
@@ -227,6 +233,17 @@ function assertOwned(db, link, patientId) {
 // Точка входа: одно обновление Telegram
 // ---------------------------------------------------------------------------
 export async function handleUpdate(db, token, update, deps = {}) {
+  // EASYMED_REVIEW telegram-8 — бот пациентов работает только в личных чатах.
+  // Ежедневный отчёт шлёт тот же бот в группу руководства, и её сообщения
+  // (ответы на отчёт, команды, «бота добавили») ложились в «Чат с пациентами»,
+  // а бот отвечал в группу приветствием пациента; присланный там контакт
+  // привязывал группу к карте. Тип проверяем, только если Telegram его прислал:
+  // в личных чатах он всегда 'private'. Так же делает бот партнёров.
+  const chatType = (update.message && update.message.chat && update.message.chat.type)
+    || (update.callback_query && update.callback_query.message
+        && update.callback_query.message.chat && update.callback_query.message.chat.type);
+  if (chatType && chatType !== 'private') return;
+
   if (update.message) return handleMessage(db, token, update.message, deps);
   if (update.callback_query) return handleCallback(db, token, update.callback_query, deps);
 }
@@ -549,7 +566,8 @@ export async function deliver(db, token, chatId, link, patientId, ref, deps = {}
 
   try {
     if (built.mode === 'file') {
-      const abs = path.join(storageRoot(), 'patient-docs', built.path);
+      const abs = uploadedFilePath(built.path);
+      if (!abs) throw new Error('путь файла выходит за папку документов');
       if (!fs.existsSync(abs)) throw new Error('файл не найден на диске');
       await sendDocument(token, chatId, fs.readFileSync(abs), built.name,
         { caption: escapeHtml(built.title || ''), ...deps });
@@ -593,6 +611,23 @@ function chromePath(db) {
 }
 function storageRoot() {
   return path.join(getDataDir(), 'storage');
+}
+// EASYMED_REVIEW telegram-2 — загруженные в карту файлы лежат в корзине
+// clinic-docs: туда их кладёт patient-card.js (storage.js BRANCH_BUCKET) через
+// /api/storage. Бот искал их в storage/patient-docs, которой нет даже в списке
+// корзин routes/storage.js, и не находил ни одного.
+//
+// file_path — значение из базы, то есть то, что когда-то прислал браузер, а
+// рядом с корзиной лежит база клиники. Поэтому путь проверяется, как в
+// routes/storage.js safeResolve: итог обязан остаться внутри корзины.
+// null — путь выводит наружу.
+const UPLOAD_BUCKET = 'clinic-docs';
+function uploadedFilePath(rel) {
+  const base = path.resolve(storageRoot(), UPLOAD_BUCKET);
+  const segments = String(rel || '').split(/[\\/]+/).filter(Boolean);
+  if (!segments.length || segments.some((s) => s === '.' || s === '..' || s.includes('\0'))) return null;
+  const abs = path.resolve(base, ...segments);
+  return abs.startsWith(base + path.sep) ? abs : null;
 }
 function touch(db, chatId) {
   db.prepare(`UPDATE telegram_links SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')

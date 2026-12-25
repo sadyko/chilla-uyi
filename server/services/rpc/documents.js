@@ -109,6 +109,10 @@ export function documentsFeed(db, args, user) {
            v.patient_id     AS patient_id,
            p.full_name      AS patient_name,
            p.mrn            AS mrn,
+           -- EASYMED_REVIEW clinical-documents-funds-4 — строка открывает архив пациента,
+           -- и бланки оттуда (анализы, заключение) печатают дату рождения, пол и норму по полу.
+           p.gender         AS gender,
+           p.date_of_birth  AS date_of_birth,
            s.name           AS service_name,
            COALESCE(s.type,'other') AS service_type,
            (SELECT COUNT(*) FROM lab_results lr WHERE lr.visit_service_id = vs.id)     AS result_count,

@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
 import { getRpc } from './index.js';
+import { handleRequest } from '../../site/requests.js';
+import { invalidateContentCache } from '../../site/content.js';
 
 function freshDb() { const db = openDb(':memory:'); migrate(db); return db; }
 const admin = { id: 1, role: 'admin', extra_roles: [] };
@@ -260,4 +262,64 @@ test('website_counts: бейдж никогда не падает', () => {
   const update = getRpc('website_request_update');
   update(db, { id: apptId, status: 'done' }, doctor);
   assert.equal(counts(db, {}, doctor).new_requests, 1);
+});
+
+// EASYMED_REVIEW website-admin-6 — запись на приём, которую приём заявки счёл спамом
+// (форма отправлена быстрее 3 секунд после показа страницы: автозаполнение и быстрое
+// нажатие), лежит без лида CRM. Оператор переводит её в CRM руками — и лид обязан
+// получить ту же строку услуги (crm_request_services: услуга, дата, врач, время дня),
+// что приём заявки пишет сам для обычной записи. Без строки CRM не видит ни услуги,
+// ни врача, ни времени. Имена выдуманные.
+test('website_request_to_crm: запись на приём из спама получает ту же строку услуги, что пишет приём заявки', () => {
+  const db = freshDb();
+  invalidateContentCache();
+  const svcId = db.prepare(`INSERT INTO services (name) VALUES ('Приём терапевта')`).run().lastInsertRowid;
+  db.prepare(`INSERT INTO website_services (service_id, published, slug) VALUES (?, 1, 'priyom-terapevta-w6')`).run(svcId);
+  const docId = db.prepare(`INSERT INTO users (username, password_hash, full_name, role)
+                             VALUES ('doc_w6', 'x', 'Тестова Врач', 'doctor')`).run().lastInsertRowid;
+  db.prepare(`INSERT INTO website_doctors (user_id, published, slug) VALUES (?, 1, 'testova-vrach-w6')`).run(docId);
+  const day = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const form = {
+    type: 'appointment', full_name: 'Быстрый Посетитель', phone: '+998 90 111 22 33',
+    service: 'priyom-terapevta-w6', doctor: 'testova-vrach-w6', preferred_date: day, preferred_time: 'morning', lang: 'ru',
+  };
+  const meta = { ip: '127.0.0.1', ua: 'test' };
+  const LINE = 'SELECT service_id, scheduled_date, status, doctor_id, note FROM crm_request_services WHERE request_id = ? ORDER BY id';
+
+  // Эталон: та же форма без спешки — приём сам заводит лид и строку услуги.
+  const calm = handleRequest(db, { ...form, ts: Date.now() - 60000 }, meta);
+  const calmCrm = db.prepare('SELECT crm_request_id FROM website_requests WHERE id = ?').get(calm.id).crm_request_id;
+  const reference = db.prepare(LINE).all(calmCrm).map((r) => ({ ...r }));
+  assert.deepEqual(reference, [{ service_id: svcId, scheduled_date: day, status: 'pending', doctor_id: docId, note: 'morning' }]);
+
+  // Быстрее 3 секунд — спам, лида нет.
+  const fast = handleRequest(db, { ...form, ts: Date.now() }, meta);
+  const stored = db.prepare('SELECT status, crm_request_id FROM website_requests WHERE id = ?').get(fast.id);
+  assert.deepEqual({ ...stored }, { status: 'spam', crm_request_id: null });
+
+  const out = getRpc('website_request_to_crm')(db, { id: fast.id }, admin);
+  const crm = db.prepare('SELECT service_id, scheduled_date FROM crm_requests WHERE id = ?').get(out.crm_request_id);
+  assert.deepEqual({ ...crm }, { service_id: svcId, scheduled_date: day });
+  assert.deepEqual(db.prepare(LINE).all(out.crm_request_id).map((r) => ({ ...r })), reference,
+    'строка услуги — как у обычной записи: услуга, дата, врач, время дня');
+});
+
+// EASYMED_REVIEW website-admin-7 — форма сайта хранит телефон как набран (без маски):
+// «+998 (90) 123-45-67». Поиск «Имя или телефон…» убирал из номера только пробелы, и
+// по цифрам («901234567», «90 123 45 67», «4567») такая заявка не находилась.
+test('website_requests_list: телефон ищется по цифрам, как бы его ни набрал посетитель', () => {
+  const db = freshDb();
+  const list = getRpc('website_requests_list');
+  const mk = (name, phone) => db.prepare(`INSERT INTO website_requests (type, status, full_name, phone)
+                                          VALUES ('callback', 'new', ?, ?)`).run(name, phone).lastInsertRowid;
+  const typed = mk('Скобкин Тест', '+998 (90) 123-45-67');
+  const spaced = mk('Пробелов Тест', '+998 90 765 43 21');
+  const ids = (q) => list(db, { q }, admin).rows.map((r) => r.id);
+
+  for (const q of ['901234567', '90 123 45 67', '123-45-67', '4567', '(90) 123', '+998901234567']) {
+    assert.deepEqual(ids(q), [typed], `«${q}» находит номер со скобками и дефисами`);
+  }
+  for (const q of ['907654321', '4321']) assert.deepEqual(ids(q), [spaced], `«${q}» находит номер с пробелами`);
+  assert.deepEqual(ids('скобкин'), [typed], 'имя по-прежнему ищется, без учёта регистра');
+  assert.deepEqual(ids('Нет такого'), [], 'запрос без цифр не совпадает с каждым телефоном');
 });

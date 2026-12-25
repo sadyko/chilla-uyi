@@ -17,12 +17,16 @@ import { currentClinicId } from '../tenant-tables.js';   // OPENING_STOCK_IMPORT
 // SERVICE_GROUP_ROUTING_V1 — the «Раздел» classifier. Its value maps to
 // services.type, which routes the service: lab -> #labs, procedure ->
 // #procedures, everything else -> the doctor cabinet. Accepts RU + EN aliases.
-const SERVICE_GROUP_LABELS = ['Консультация', 'Лаборатория', 'Процедуры', 'Диагностика', 'Хирургия'];
+// EASYMED_REVIEW settings-catalog-8 — «Лучевая диагностика» ('radiology') is a type
+// the service editor offers (services.js SERVICE_TYPES); without it here an export
+// wrote the raw 'radiology' and the same file could not be imported back.
+const SERVICE_GROUP_LABELS = ['Консультация', 'Лаборатория', 'Процедуры', 'Диагностика', 'Лучевая диагностика', 'Хирургия'];
 const SERVICE_GROUP_MAP = {
     'консультация':'consultation','consultation':'consultation','приём':'consultation','прием':'consultation','кабинет':'consultation',
     'лаборатория':'lab','laboratory':'lab','lab':'lab','лаб':'lab','анализ':'lab','анализы':'lab',
     'процедуры':'procedure','процедура':'procedure','procedure':'procedure','procedures':'procedure','манипуляция':'procedure','инъекция':'procedure',
     'диагностика':'imaging','diagnostics':'imaging','imaging':'imaging','узи':'imaging','мрт':'imaging','кт':'imaging','рентген':'imaging',
+    'лучевая диагностика':'radiology','radiology':'radiology',
     'хирургия':'other','surgery':'other','операция':'other','other':'other',
 };
 
@@ -107,6 +111,7 @@ async function _injectDataValidations(buf, cfg, XLSX) {
     return zipSync(files);
 }
 import { h, Icon, toast, clear } from '../ui.js';
+import { tr } from '../i18n.js';   // toast() does not translate on its own
 import { SECTIONS, FK_LABEL_COLUMN } from '../sections.js?v=noikpu1';
 
 // EXCEL_SELF_HOST_V1 — served from our own origin (CSP allows 'self'); the
@@ -120,6 +125,9 @@ function loadXlsx() {
         .then(m => (m && m.utils) ? m : (m && m.default && m.default.utils) ? m.default : m);
     return _xlsxPromise;
 }
+// Tests run in Node, where the site-absolute SHEETJS_URL does not resolve: they
+// hand in the same vendored library (public/js/vendor/xlsx-0.20.3.mjs).
+export const __test_useXlsx = (m) => { _xlsxPromise = Promise.resolve(m); };
 
 // ---------------------------------------------------------------------------
 // Per-section import config
@@ -389,7 +397,7 @@ const IMPORT_CONFIGS = {
         // (mirrored into a service_type / type_id) so a 7-column sheet is enough.
         transform: function (payload, r) {
             if (payload.type && payload.type_id == null) {
-                var lbl = { consultation: 'Консультации', lab: 'Лаборатория', procedure: 'Процедуры', imaging: 'Диагностика', other: 'Хирургия' }[payload.type];
+                var lbl = { consultation: 'Консультации', lab: 'Лаборатория', procedure: 'Процедуры', imaging: 'Диагностика', radiology: 'Лучевая диагностика', other: 'Хирургия' }[payload.type];
                 if (lbl) payload.type_id = { __autoCreate: { table: 'service_types', keyField: 'name', value: lbl } };
             }
         },
@@ -399,9 +407,9 @@ const IMPORT_CONFIGS = {
               // DATA_TRANSFER_V1 — many labels map onto one value, so name the
               // one an export writes back (otherwise «lab» could come out as
               // «анализ» and the round-trip would look lossy).
-              reverseMap: { consultation: 'Консультация', lab: 'Лаборатория', procedure: 'Процедуры', imaging: 'Диагностика', other: 'Хирургия' },
+              reverseMap: { consultation: 'Консультация', lab: 'Лаборатория', procedure: 'Процедуры', imaging: 'Диагностика', radiology: 'Лучевая диагностика', other: 'Хирургия' },
               allowedLabel: SERVICE_GROUP_LABELS.join(' · '),
-              hint: 'Раздел — из списка (обязательно): Консультация · Лаборатория · Процедуры · Диагностика · Хирургия. Куда попадает услуга: Лаборатория→лаб.модуль, Процедуры→процедурный лист, остальное→кабинет врача.' },
+              hint: 'Раздел — из списка (обязательно): Консультация · Лаборатория · Процедуры · Диагностика · Лучевая диагностика · Хирургия. Куда попадает услуга: Лаборатория→лаб.модуль, Процедуры→процедурный лист, остальное→кабинет врача.' },
             // SERVICE_IMPORT_TYPECAT_V1 — optional classification (create-or-get, company-scoped)
             // SERVICE_IMPORT_TYPE_NO_AUTOCREATE_V1 — the registration picker's group
             // rail lists service_types (CUSTOM_CLINIC_V1), so an import must not
@@ -1113,9 +1121,6 @@ export async function openSectionImporter({ sectionKey, onImported, def = null }
         const valid = parsedRows.filter(r => r.status !== 'error');
         if (valid.length === 0) { toast('Импортировать нечего — сначала исправьте ошибки в файле.', 'fail'); return; }
 
-        const created = await autoCreatePendingFks(valid);
-        if (created > 0) toast(`Создано недостающих справочных записей: ${created}.`);
-
         // Decide insert vs update per row. When `Update existing` is on (and
         // the section has a matchField), any row whose match value already
         // exists in the target table is sent as an UPDATE so we patch in the
@@ -1127,22 +1132,29 @@ export async function openSectionImporter({ sectionKey, onImported, def = null }
         const wantUpdate = matchFields.length > 0 && updateExistingInp.checked;
         const existingByField = new Map();   // field -> Map<normalisedValue, id>
         if (wantUpdate) {
-            const { data: existing, error } = await supabase
-                .from(cfg.table)
-                .select(['id', ...matchFields].join(', '))
-                .limit(20000);
+            // EASYMED_REVIEW settings-catalog-3 — without the existing rows every
+            // line would go to INSERT (duplicates, UNIQUE failures), so a failed
+            // look-up stops the import before anything is written. It runs before
+            // the reference auto-create below for the same reason.
+            const { rows: existing, error } = await fetchExistingRows(cfg.table, matchFields);
             if (error) {
                 console.warn('[section-import] existing-row fetch failed:', error.message);
-            } else {
-                for (const f of matchFields) existingByField.set(f, new Map());
-                for (const r of (existing || [])) {
-                    for (const f of matchFields) {
-                        const k = normKey(r[f]);
-                        if (k && !existingByField.get(f).has(k)) existingByField.get(f).set(k, r.id);
-                    }
+                toast(tr('Не удалось сверить файл с базой — импорт остановлен, ничего не записано: {e}')
+                    .replace('{e}', (error && error.message) || ''), 'fail');
+                return;
+            }
+            for (const f of matchFields) existingByField.set(f, new Map());
+            for (const r of existing) {
+                for (const f of matchFields) {
+                    const k = normKey(r[f]);
+                    if (k && !existingByField.get(f).has(k)) existingByField.get(f).set(k, r.id);
                 }
             }
         }
+
+        const created = await autoCreatePendingFks(valid);
+        if (created > 0) toast(`Создано недостающих справочных записей: ${created}.`);
+
         const findExistingId = (payload) => {
             for (const f of matchFields) {
                 const v = payload[f];
@@ -1160,7 +1172,7 @@ export async function openSectionImporter({ sectionKey, onImported, def = null }
             const matchVal = matchFields.map(f => r.payload[f]).find(v => v != null && v !== '') || null;
             const existingId = wantUpdate ? findExistingId(r.payload) : null;
             if (wantUpdate && existingId) {
-                toUpdate.push({ id: existingId, payload: r.payload });
+                toUpdate.push({ id: existingId, payload: r.payload, blankKeys: r.blankKeys });
             } else {
                 // Some rules only apply to NEW rows (a new employee needs a
                 // password; an existing one keeps theirs). Checking here — after
@@ -1181,9 +1193,8 @@ export async function openSectionImporter({ sectionKey, onImported, def = null }
         // path that lets each row carry different values). Volume is fine
         // because we only update rows that actually changed.
         for (const u of toUpdate) {
-            const patch = { ...u.payload };
-            // Don't overwrite primary-key columns or the match field on update.
-            delete patch.id;
+            // Only what the file actually says — no defaults for blank cells.
+            const patch = updatePatch(u.payload, u.blankKeys);
             let error = null;   // ITEMS_IMPORT_V1 (update existing)
             // STAFF_IMPORT_V1 — a section may own its write path (employees go
             // through /api/users, which /api/db refuses).
@@ -1442,6 +1453,13 @@ function buildRow(raw, rowNum, lookups, cfg) {
     let status  = 'ok';
     const payload = {};
     const captures = {};   // PROCUREMENT_IMPORT_V1 — non-column values for afterImport
+    // EASYMED_REVIEW settings-catalog-1 — payload keys that hold a column DEFAULT
+    // because the cell was blank or the column absent (key -> the default put in).
+    // A new row needs the default; an UPDATE must not write it over the existing
+    // card (see updatePatch): a «логин, роль, телефон» sheet used to re-activate
+    // dismissed staff, zero their salary and clear department, branch and name.
+    const defaulted = new Map();
+    const isBlank = (v) => String(v ?? '').trim() === '';
 
     for (const col of cfg.columns) {
         // PROCUREMENT_IMPORT_V1 — a column may match by its key or any alias
@@ -1477,7 +1495,7 @@ function buildRow(raw, rowNum, lookups, cfg) {
         // FK lookup.
         if (col.fk) {
             const v = String(cellRaw ?? '').trim();
-            if (!v) { payload[col.fk.target] = null; continue; }
+            if (!v) { payload[col.fk.target] = null; defaulted.set(col.fk.target, null); continue; }
             const id = lookups[col.key]?.get(normKey(v));
             if (id) { payload[col.fk.target] = id; continue; }
             if (col.fk.autoCreate) {
@@ -1496,7 +1514,10 @@ function buildRow(raw, rowNum, lookups, cfg) {
         // SERVICE_GROUP_ROUTING_V1 — mapped enum («Раздел» label -> services.type).
         if (col.map) {
             const v = String(cellRaw ?? '').trim();
-            if (!v) { if (col.defaultTo != null) payload[col.target || col.key] = col.defaultTo; continue; }
+            if (!v) {
+                if (col.defaultTo != null) { payload[col.target || col.key] = col.defaultTo; defaulted.set(col.target || col.key, col.defaultTo); }
+                continue;
+            }
             const mapped = col.map[normKey(v)];
             if (mapped != null) { payload[col.target || col.key] = mapped; }
             // PROCUREMENT_IMPORT_V1 — lenient maps warn and skip instead of
@@ -1513,11 +1534,15 @@ function buildRow(raw, rowNum, lookups, cfg) {
         // Numeric / boolean coercion. `target` (optional) renames the payload
         // column so a template can keep human headers (e.g. «цена» -> price).
         if (col.coerce === 'num' || col.coerce === 'int') {
-            payload[col.target || col.key] = num(cellRaw, col.defaultNum ?? 0, col.coerce === 'int');
+            const k = col.target || col.key;
+            payload[k] = num(cellRaw, col.defaultNum ?? 0, col.coerce === 'int');
+            if (isBlank(cellRaw)) defaulted.set(k, payload[k]);
             continue;
         }
         if (col.coerce === 'bool') {
-            payload[col.target || col.key] = bool(cellRaw, col.defaultBool ?? true);
+            const k = col.target || col.key;
+            payload[k] = bool(cellRaw, col.defaultBool ?? true);
+            if (isBlank(cellRaw)) defaulted.set(k, payload[k]);
             continue;
         }
         // IMPORT_DATE_V1 — Excel serials and the usual written formats.
@@ -1550,7 +1575,44 @@ function buildRow(raw, rowNum, lookups, cfg) {
         catch (e) { console.warn('[section-import] transform failed:', e); }
     }
 
-    return { rowNum, raw: r, payload, captures, status, notes };
+    // A transform may fill a blank slot from other cells (services: type_id from
+    // «Раздел») — that value came from the file, so only keys still holding the
+    // default stay «blank».
+    const blankKeys = [...defaulted].filter(([k, v]) => payload[k] === v).map(([k]) => k);
+
+    return { rowNum, raw: r, payload, captures, status, notes, blankKeys };
+}
+
+// EASYMED_REVIEW settings-catalog-1 — what an UPDATE of an existing row may write.
+// A blank or missing cell means «the file says nothing here», not «reset to the
+// column default»: those keys are dropped, and so is any empty string a transform
+// synthesised (users: full_name '' from absent name parts, which COALESCE would
+// write over the display name). Plain-text blanks never reach the payload at all.
+function updatePatch(payload, blankKeys) {
+    const patch = { ...payload };
+    delete patch.id;   // never overwrite the primary key
+    for (const k of blankKeys || []) delete patch[k];
+    for (const [k, v] of Object.entries(patch)) if (v === '') delete patch[k];
+    return patch;
+}
+
+// EASYMED_REVIEW settings-catalog-3 — every existing row's match columns, for the
+// insert-vs-update decision. One .limit(20000) without an order stopped at the
+// first 20 000 rows (the patient register is built for 70k+): later patients went
+// to INSERT, hit UNIQUE(mrn) and sank their whole 100-row batch, or got a second
+// card by PINFL. Paged by id until a short page; any page error is returned so the
+// caller stops instead of inserting everything.
+const EXISTING_PAGE = 20000;
+async function fetchExistingRows(table, matchFields) {
+    const cols = ['id', ...matchFields].join(', ');
+    const rows = [];
+    for (let off = 0; ; off += EXISTING_PAGE) {
+        const { data, error } = await supabase.from(table).select(cols)
+            .order('id', { ascending: true }).range(off, off + EXISTING_PAGE - 1);
+        if (error) return { rows: null, error };
+        for (const r of (data || [])) rows.push(r);
+        if (!data || data.length < EXISTING_PAGE) return { rows, error: null };
+    }
 }
 
 // IMPORT_DATE_V1 — read a date the way a registrar actually pastes it.
@@ -1628,9 +1690,15 @@ function _ymd(y, m, d) {
     return String(y).padStart(4, '0') + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
 }
 
+// EASYMED_REVIEW settings-catalog-6 — a text cell may use the Russian/Uzbek decimal
+// comma. One comma with one or two digits after it is the decimal point
+// («250000,50» → 250000.5, «12,5» → 12.5); otherwise commas separate thousands
+// («1,200,000»). Spaces, including NBSP and the narrow NBSP, separate thousands.
 function num(v, fallback, asInt) {
     if (v === '' || v == null) return fallback;
-    const n = Number(String(v).replace(/[\s,]/g, ''));
+    let s = String(v).replace(/\s/g, '');
+    s = /^-?\d+,\d{1,2}$/.test(s) ? s.replace(',', '.') : s.replace(/,/g, '');
+    const n = Number(s);
     if (!Number.isFinite(n)) return fallback;
     return asInt ? Math.round(n) : n;
 }

@@ -11,11 +11,11 @@
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast } from '../ui.js';
 import { tr } from '../i18n.js';
-import { buildContractHtml } from '../../shared/contract-print.js';
+import { buildContractHtml } from '../../shared/contract-print.js?v=fin2';
 import { formatSum } from '../../shared/sum-words.js';
 import { todayYmd } from '../../shared/admission-forms.js';
-import { loadPrintBranding } from '../print-branding.js';   // PRINT_BRANDING_V1
-import { loadContractCompany } from '../contract-company.js';   // COMPANY_REQUISITES_V1
+import { loadPrintBranding } from '../print-branding.js?v=fin2';   // PRINT_BRANDING_V1
+import { loadContractCompany } from '../contract-company.js?v=fin2';   // COMPANY_REQUISITES_V1
 
 const EDIT_ROLES = ['admin', 'registrar', 'cashier'];
 const dmy = (ymd) => (ymd && /^\d{4}-\d{2}-\d{2}/.test(ymd) ? ymd.slice(8, 10) + '.' + ymd.slice(5, 7) + '.' + ymd.slice(0, 4) : '');

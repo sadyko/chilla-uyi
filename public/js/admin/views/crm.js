@@ -5,16 +5,22 @@
 // и выгрузка Excel. Таблица crm_requests (mig 044).
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, field, fmtDateTime } from '../ui.js';
-import { openVisitWizard } from './visit-wizard.js?v=sep04c';   // CRM_V4 — конверсия сразу в реальный заказ услуги
+import { tr } from '../i18n.js';   // EASYMED_REVIEW crm-marketing-medreps-8 — тосты и надписи на языке экрана
+import { openVisitWizard } from './visit-wizard.js?v=fin2';   // CRM_V4 — конверсия сразу в реальный заказ услуги
 import { digitsOf, phoneLikePattern, filterPhoneMatches, uzLocalDigits, MIN_PHONE_DIGITS } from './crm-phone-match.js';
-import { phoneInput } from '../phone-input.js?v=ph1';
+import { phoneInput } from '../phone-input.js?v=fin2';
 import { filterServicePool, serviceGroupCounts } from './service-search.js';   // CRM_SERVICE_FILTER_V1
 import { planReservations } from './crm-reserve-plan.js';   // QUEUE_RESERVATION_CRM_V1
 // PATIENT_FORM_REUSE_V1 — своя метка ?v=, как и в ward-beds: registration.js
 // держит состояние формы на уровне модуля и намеренно хранит начатую карточку
 // регистратуры как черновик. Общий экземпляр означал бы, что окно колл-центра
 // стирает этот черновик своим resetState().
-import { patientFormCard, openDuplicatePatientDialog } from './registration.js?v=pf1';
+import { patientFormCard, openDuplicatePatientDialog } from './registration.js?v=fin2pf';
+
+// EASYMED_REVIEW crm-marketing-medreps-8 — надпись с подстановкой: ключ словаря один
+// («Номер {n} уже занят…»), значения ставятся после tr(). Склеенная строка не
+// совпала бы ни с одним ключом и осталась бы русской.
+const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 
 const SOURCES = [
     ['call', 'Звонок'], ['instagram', 'Instagram'], ['telegram', 'Telegram'],
@@ -87,6 +93,17 @@ function ymdLocal(d) {
     const p = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
+// EASYMED_REVIEW crm-marketing-medreps-10 — created_at хранится в UTC ('…Z'), а день и
+// время заявки на экране и в Excel — местные (Asia/Tashkent), как в «Списке» и в Excel
+// колл-центра на сервере. Срез строки показал бы заявку 02:30 25.12 как «24.12», а
+// каждое время в Excel — на пять часов раньше.
+function localStamp(iso) {
+    const d = new Date(iso || '');
+    if (isNaN(d)) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${ymdLocal(d)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+const localDay = (iso) => localStamp(iso).slice(0, 10).split('-').reverse().join('.');
 function dayStart(ymd) {
     if (!ymd) return null;
     const d = new Date(ymd + 'T00:00:00');
@@ -119,7 +136,7 @@ function inSource(r) {
 const refs = { root: null, onNavigate: null };
 
 async function openCustDevScreen() {
-    const { openCustDev } = await import('./custdev.js?v=cd1');
+    const { openCustDev } = await import('./custdev.js?v=fin2');
     const host = __crmHost;
     const back = __crmRender;
     if (!host || !back) return;
@@ -141,21 +158,67 @@ export async function renderCrm(container, { onNavigate } = {}) {
     await paint();
 }
 
+// Что доска читает о заявке (карточка, список, Excel).
+const ROW_SELECT = '*, patients(id, full_name, mrn), users(full_name), services(id, name, price)';
+// EASYMED_REVIEW crm-marketing-medreps-3 — сколько ЗАКРЫТЫХ заявок (пришёл, не
+// пришёл, остановлено, нецелевой) доска держит для просмотра. Открытые грузятся
+// все, любой давности: раньше доска брала 800 новейших заявок вообще, и открытая
+// заявка старше них пропадала из колонки и из поиска — оператор заводил дубль.
+// «Отчёт» и Excel читают базу целиком (fetchAllRows).
+const CLOSED_LIMIT = 800;
+const ACTIVE_IN = '(' + ACTIVE_STATUSES.join(',') + ')';
+
 async function load() {
     // CRM_AUTO_NOSHOW_V1 — день записи прошёл, а визита так и не было: заявка
     // автоматически уходит в «Не пришёл». Идемпотентно, ошибки не блокируют
     // загрузку (у ролей без права записи просто ничего не произойдёт).
+    //
+    // EASYMED_REVIEW crm-marketing-medreps-2 — кроме заявок, у которых ещё есть
+    // ждущая услуга на сегодня или позже (CRM_MULTI_SERVICE_V1). Дата заявки —
+    // дата ПЕРВОЙ услуги: пропуск первого дня закрывал всю заявку, и регистратура
+    // не видела услугу следующего дня (подстановка читает только живые заявки).
+    // То же правило на сервере — markCrmCame (domain/crm-arrival.js).
     try {
         const d = new Date(); const pad = (n) => String(n).padStart(2, '0');
         const today = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-        await supabase.from('crm_requests').update({ status: 'no_show' })
+        const { data: overdue } = await supabase.from('crm_requests').select('id')
             .in('status', ['scheduled', 'approved']).lt('scheduled_date', today);
+        const ids = (overdue || []).map((x) => x.id);
+        if (ids.length) {
+            const { data: ahead, error: aheadErr } = await supabase.from('crm_request_services').select('request_id')
+                .in('request_id', ids).eq('status', 'pending').gte('scheduled_date', today);
+            // Не прочли строки — не закрываем ничего: лучше лишний день «Записан»,
+            // чем потерянная услуга.
+            if (!aheadErr) {
+                const keep = new Set((ahead || []).map((x) => x.request_id));
+                const lapsed = ids.filter((id) => !keep.has(id));
+                if (lapsed.length) {
+                    await supabase.from('crm_requests').update({ status: 'no_show' })
+                        .in('id', lapsed).in('status', ['scheduled', 'approved']).lt('scheduled_date', today);
+                }
+            }
+        }
     } catch (e) { /* фоновая автоматика — молча */ }
-    const { data, error } = await supabase.from('crm_requests')
-        .select('*, patients(id, full_name, mrn), users(full_name), services(id, name, price)')
-        .order('id', { ascending: false }).limit(800);
-    if (error) { toast('Не удалось загрузить заявки: ' + error.message, 'fail'); state.rows = []; return; }
-    state.rows = data || [];
+    const [open, closed] = await Promise.all([
+        supabase.from('crm_requests').select(ROW_SELECT)
+            .in('status', ACTIVE_STATUSES).order('id', { ascending: false }),
+        supabase.from('crm_requests').select(ROW_SELECT)
+            .not('status', 'in', ACTIVE_IN).order('id', { ascending: false }).limit(CLOSED_LIMIT),
+    ]);
+    const error = open.error || closed.error;
+    if (error) { toast(fmt('Не удалось загрузить заявки: {e}', { e: error.message }), 'fail'); state.rows = []; return; }
+    state.rows = [...(open.data || []), ...(closed.data || [])].sort((a, b) => b.id - a.id);
+}
+
+// EASYMED_REVIEW crm-marketing-medreps-3 — «Отчёт» и Excel считают по базе, а не
+// по тому, что держит доска. `since` — нижняя граница created_at (Date) или null.
+async function fetchAllRows(columns, since) {
+    let q = supabase.from('crm_requests').select(columns).order('id', { ascending: false });
+    // created_at хранится как 'YYYY-MM-DDTHH:MM:SSZ' (UTC): граница — в том же виде.
+    if (since) q = q.gte('created_at', since.toISOString().slice(0, 19) + 'Z');
+    const { data, error } = await q;
+    if (error) throw new Error(error.message || String(error));
+    return data || [];
 }
 
 // CRM_NAME_PARTS_V1 — «Фамилия Имя Отчество» из одной строки заявки. Одно слово
@@ -174,7 +237,7 @@ function uid() {
 
 async function setStatus(r, status) {
     const { error } = await supabase.from('crm_requests').update({ status }).eq('id', r.id);
-    if (error) { toast(error.message, 'fail'); return false; }
+    if (error) { toast(tr(error.message), 'fail'); return false; }
     return true;
 }
 
@@ -295,10 +358,10 @@ async function paint() {
         for (const r of byPeriod) { const k = r.source || 'other'; counts[k] = (counts[k] || 0) + 1; }
 
         const srcRow = h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } }, lbl('Источник'),
-            chip(!state.source, 'Все · ' + byPeriod.length, () => { state.source = ''; paintFilters(); paintBody(); }));
+            chip(!state.source, tr('Все') + ' · ' + byPeriod.length, () => { state.source = ''; paintFilters(); paintBody(); }));
         for (const [key, label] of SOURCES) {
             if (!counts[key]) continue;
-            srcRow.appendChild(chip(state.source === key, label + ' · ' + counts[key],
+            srcRow.appendChild(chip(state.source === key, tr(label) + ' · ' + counts[key],
                 () => { state.source = key; paintFilters(); paintBody(); }));
         }
 
@@ -386,7 +449,7 @@ async function paint() {
             function syncMore() {
                 const left = colRows.length - shown;
                 if (left <= 0) { more.remove(); return; }
-                more.textContent = 'Показать ещё ' + Math.min(KANBAN_PAGE, left);
+                more.textContent = fmt('Показать ещё {n}', { n: Math.min(KANBAN_PAGE, left) });
             }
             function showMore() {
                 for (const r of colRows.slice(shown, shown + KANBAN_PAGE)) list.appendChild(kanbanCard(r));
@@ -426,7 +489,8 @@ async function paint() {
         },
             h('div', { class: 'row', style: { gap: '6px', alignItems: 'baseline' } },
                 h('span', { style: { flex: 1, minWidth: 0, fontWeight: 700, fontSize: '13px', overflowWrap: 'anywhere' } }, r.full_name || '—'),
-                h('span', { class: 'muted', style: { fontSize: '11px', whiteSpace: 'nowrap' } }, fmtD(r.created_at))),
+                // EASYMED_REVIEW crm-marketing-medreps-10 — местный день, а не срез UTC.
+                h('span', { class: 'muted', style: { fontSize: '11px', whiteSpace: 'nowrap' } }, localDay(r.created_at))),
             line(h('span', { class: 'num' }, r.phone || '—')),
             line(Tag(SOURCE_RU[r.source] || r.source, { kind: '' })),
             r.services ? line(h('span', { class: 'muted' }, 'Услуга: '), r.services.name) : null,
@@ -503,7 +567,7 @@ async function paint() {
                 const key = target ? target.dataset.col : null;
                 if (!key || key === r.status) return;
                 if (key === CONVERT_STATUS) { convertPopup(r); return; }
-                if (await setStatus(r, key)) { toast('Статус: ' + (STATUS_RU[key] || [key])[0]); await paint(); }
+                if (await setStatus(r, key)) { toast(fmt('Статус: {s}', { s: tr((STATUS_RU[key] || [key])[0]) })); await paint(); }
             };
             const onCancel = () => { cleanup(); mark(null); };
             document.addEventListener('pointermove', onMove);
@@ -522,7 +586,7 @@ async function paint() {
             ...STATUSES.filter(([k]) => k !== CONVERT_STATUS)
                 .map(([k, l]) => h('option', { value: k, selected: r.status === k }, l)));
         sel.addEventListener('change', async () => {
-            if (await setStatus(r, sel.value)) { toast('Статус: ' + (STATUS_RU[sel.value] || [sel.value])[0]); await paint(); }
+            if (await setStatus(r, sel.value)) { toast(fmt('Статус: {s}', { s: tr((STATUS_RU[sel.value] || [sel.value])[0]) })); await paint(); }
         });
         // QUEUE_RESERVATION_V1 — забронировать номер очереди к врачу заранее.
         // Доступно, когда у заявки уже есть карта пациента (иначе бронировать не
@@ -540,7 +604,7 @@ async function paint() {
     // консультация и свободный номер. Создаёт визит+счёт (оплата при визите) и
     // закрепляет номер (reserve_queue_number на сервере).
     function reserveNumberModal(r) {
-        if (!r || !r.patient_id) { toast('Сначала зарегистрируйте пациента.', 'fail'); return; }
+        if (!r || !r.patient_id) { toast(tr('Сначала зарегистрируйте пациента.'), 'fail'); return; }
         const todayStr = new Date().toLocaleDateString('sv');   // YYYY-MM-DD, местное время
         const overlay = h('div', { class: 'modal' });
         const close = () => overlay.remove();
@@ -566,13 +630,13 @@ async function paint() {
 
         let taken = [];
         async function refreshTaken() {
-            if (!docSel.value || !dayInp.value) { taken = []; takenHint.textContent = 'Выберите врача и день, чтобы увидеть занятые номера.'; return; }
+            if (!docSel.value || !dayInp.value) { taken = []; takenHint.textContent = tr('Выберите врача и день, чтобы увидеть занятые номера.'); return; }
             try {
                 const { data, error } = await supabase.rpc('reserved_numbers', { doctor_id: Number(docSel.value), day: dayInp.value });
                 if (error) throw error;
                 taken = (data && data.taken) || [];
-                takenHint.textContent = taken.length ? ('Занятые номера: ' + taken.join(', ')) : 'Свободны все номера.';
-            } catch (e) { takenHint.textContent = 'Не удалось получить занятые номера: ' + (e.message || e); }
+                takenHint.textContent = taken.length ? fmt('Занятые номера: {list}', { list: taken.join(', ') }) : tr('Свободны все номера.');
+            } catch (e) { takenHint.textContent = fmt('Не удалось получить занятые номера: {e}', { e: e.message || e }); }
         }
         docSel.addEventListener('change', refreshTaken);
         dayInp.addEventListener('change', refreshTaken);
@@ -580,18 +644,18 @@ async function paint() {
         const saveBtn = h('button', { class: 'btn btn-primary', type: 'button' }, Icon('Receipt',{ size: 14 }), ' Забронировать');
         saveBtn.addEventListener('click', async () => {
             const doctorId = Number(docSel.value), serviceId = Number(svcSel.value), number = Number(numInp.value);
-            if (!doctorId) { toast('Выберите врача.', 'fail'); return; }
-            if (!serviceId) { toast('Выберите консультацию.', 'fail'); return; }
-            if (!dayInp.value) { toast('Выберите день.', 'fail'); return; }
-            if (!(number >= 1)) { toast('Укажите номер.', 'fail'); return; }
-            if (taken.includes(number)) { toast('Номер ' + number + ' уже занят — выберите другой.', 'fail'); return; }
+            if (!doctorId) { toast(tr('Выберите врача.'), 'fail'); return; }
+            if (!serviceId) { toast(tr('Выберите консультацию.'), 'fail'); return; }
+            if (!dayInp.value) { toast(tr('Выберите день.'), 'fail'); return; }
+            if (!(number >= 1)) { toast(tr('Укажите номер.'), 'fail'); return; }
+            if (taken.includes(number)) { toast(fmt('Номер {n} уже занят — выберите другой.', { n: number }), 'fail'); return; }
             saveBtn.disabled = true;
             const { data, error } = await supabase.rpc('reserve_queue_number', {
                 patient_id: r.patient_id, doctor_id: doctorId, day: dayInp.value, number, service_ids: [serviceId],
             });
-            if (error) { toast('Бронь не создана: ' + error.message, 'fail'); saveBtn.disabled = false; await refreshTaken(); return; }
+            if (error) { toast(fmt('Бронь не создана: {e}', { e: error.message }), 'fail'); saveBtn.disabled = false; await refreshTaken(); return; }
             const invNo = (data.invoice && (data.invoice.invoice_number || data.invoice.id)) || '';
-            toast('Забронирован №' + data.number + ' на ' + dayInp.value + '. Счёт ' + invNo + ' — оплата при визите.', 'ok');
+            toast(fmt('Забронирован №{n} на {day}. Счёт {inv} — оплата при визите.', { n: data.number, day: dayInp.value, inv: invNo }), 'ok');
             close();
             await paint();
         });
@@ -662,14 +726,14 @@ async function paint() {
                 .select('id, full_name, mrn, phone').eq('id', r.patient_id).single();
             p = data || null;
         }
-        if (!p) { toast('Пациент заявки не найден — привязка потеряна.', 'fail'); return; }
+        if (!p) { toast(tr('Пациент заявки не найден — привязка потеряна.'), 'fail'); return; }
         p = { id: p.id, full_name: p.full_name, mrn: p.mrn, phone: p.phone || r.phone };
         // Пациента выбрали в форме заявки, но ещё не сохранили — конверсия и
         // закрепляет привязку: иначе она потеряется вместе с закрытым попапом.
         const patch = { status: CONVERT_STATUS };
         if (String(r.patient_id || '') !== String(p.id)) patch.patient_id = p.id;
         const { error } = await supabase.from('crm_requests').update(patch).eq('id', r.id);
-        if (error) { toast(error.message, 'fail'); return; }
+        if (error) { toast(tr(error.message), 'fail'); return; }
         r.patient_id = p.id;
         r.patients = { id: p.id, full_name: p.full_name, mrn: p.mrn };
         r.status = CONVERT_STATUS;
@@ -687,7 +751,7 @@ async function paint() {
         // регистрацию, заводя пациенту вторую карту.
         const known = linked || r.patients || null;
         if (r.patient_id || known) {
-            if (known) toast('Пациент уже в базе: ' + known.full_name + (known.mrn ? ' · ' + known.mrn : '') + ' — заявка привязана.', 'ok');
+            if (known) toast(fmt('Пациент уже в базе: {name} — заявка привязана.', { name: known.full_name + (known.mrn ? ' · ' + known.mrn : '') }), 'ok');
             openServicesFor(r, known);
             return;
         }
@@ -742,7 +806,7 @@ async function paint() {
             prefill: {
                 last_name: fio.last, first_name: fio.first, middle_name: fio.middle,
                 phone: src.phone, date_of_birth: src.dob,
-                notes: src.note ? 'Из заявки CRM: ' + src.note : '',
+                notes: src.note ? fmt('Из заявки CRM: {note}', { note: src.note }) : '',
             },
             // Нашли уже заведённого пациента в шапке формы — это и есть ответ
             // «карточка у него уже есть». Привязываем заявку к НЕЙ, а не
@@ -765,7 +829,7 @@ async function paint() {
                 const patch = { patient_id: p.id };
                 if (markCame) patch.status = CONVERT_STATUS;
                 const { error: upErr } = await supabase.from('crm_requests').update(patch).eq('id', requestRow.id);
-                if (upErr) toast('Пациент создан, но заявка не обновилась: ' + upErr.message, 'fail');
+                if (upErr) toast(fmt('Пациент создан, но заявка не обновилась: {e}', { e: upErr.message }), 'fail');
             }
             // CRM_CONVERT_V2 — заявка в памяти теперь ЗНАЕТ своего пациента. Без
             // этого повторная конверсия (карточка ещё держит старый объект) снова
@@ -795,8 +859,8 @@ async function paint() {
             try {
                 const patient = await form.save({ force });
                 if (!patient) return;             // форма сама сказала, чего не хватает
-                toast('Пациент зарегистрирован: ' + (patient.full_name || '')
-                    + (patient.mrn ? ' · ' + patient.mrn : ''), 'ok');
+                toast(fmt('Пациент зарегистрирован: {name}', { name: (patient.full_name || '')
+                    + (patient.mrn ? ' · ' + patient.mrn : '') }), 'ok');
                 await finish(patient);
             } catch (e) {
                 // Дубликат — не ошибка, а вопрос «тот же это человек или
@@ -809,7 +873,7 @@ async function paint() {
                     });
                     return;
                 }
-                toast('Пациент не создан: ' + ((e && e.message) || e), 'fail');
+                toast(fmt('Пациент не создан: {e}', { e: (e && e.message) || e }), 'fail');
             } finally {
                 saveBtn.disabled = false;
             }
@@ -826,7 +890,7 @@ async function paint() {
                     h('h2', { style: { margin: 0 } }, 'Регистрация пациента'),
                     h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '2px' } },
                         requestRow && requestRow.created_at
-                            ? 'Из заявки: ' + (SOURCE_RU[r.source] || r.source) + ' · ' + fmtDateTime(r.created_at)
+                            ? fmt('Из заявки: {src} · {at}', { src: tr(SOURCE_RU[r.source] || r.source), at: fmtDateTime(r.created_at) })
                             : 'Карта заводится сразу — дальше выберем врача и дату')),
                 h('button', { class: 'modal-close', onclick: close }, '×')),
             regBody,
@@ -1099,7 +1163,7 @@ async function paint() {
                 pickedList.appendChild(h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '7px 10px', background: 'var(--teal-25, #f0faf9)', border: '1px solid var(--teal-200, #b2dfdb)', borderRadius: '10px' } },
                     h('div', { style: { flex: 1, minWidth: 0 } },
                         h('div', { style: { fontSize: '13px', fontWeight: 600, overflowWrap: 'anywhere' } }, p.name),
-                        h('div', { class: 'muted', style: { fontSize: '11.5px' } }, String(p.price || 0) + ' сум')),
+                        h('div', { class: 'muted', style: { fontSize: '11.5px' } }, fmt('{n} сум', { n: p.price || 0 }))),
                     dateInp,
                     h('button', { type: 'button', title: 'Убрать услугу',
                         style: { border: 0, background: 'transparent', cursor: 'pointer', color: 'var(--crit-500, #ef4444)', fontSize: '16px', lineHeight: 1, padding: '0 2px' },
@@ -1127,7 +1191,7 @@ async function paint() {
                     } }, `${name} · ${n}`);
                 return b;
             };
-            svcChips.appendChild(mk('', 'Все', total));
+            svcChips.appendChild(mk('', tr('Все'), total));
             for (const t of svcTypes) {
                 const n = byGroup[String(t.id)] || 0;
                 if (n) svcChips.appendChild(mk(String(t.id), t.name, n));
@@ -1211,17 +1275,17 @@ async function paint() {
         // Возвращает сохранённую строку либо null, если форма не прошла проверку.
         async function persist() {
             const name = linkedPatient ? linkedPatient.full_name : nameInp.value.trim();
-            if (!name) { toast('Укажите имя.', 'fail'); return null; }
+            if (!name) { toast(tr('Укажите имя.'), 'fail'); return null; }
             // Привязанный пациент — телефон берём из ввода или из карты; поле
             // скрыто и обязательным быть не может (CRM_V11).
             const phone = phoneInp.value.trim() || (linkedPatient ? (linkedPatient.phone || '') : '');
-            if (!phone && !linkedPatient) { toast('Укажите телефон.', 'fail'); return null; }
+            if (!phone && !linkedPatient) { toast(tr('Укажите телефон.'), 'fail'); return null; }
             const payload = { full_name: name, phone, source: srcChosen, note: noteInp.value.trim(), service_id: svcChosen || null, patient_id: linkedPatient ? linkedPatient.id : null, scheduled_date: schedInp.value || null };
             // Дата записи назначена — активная заявка сама переходит в «Записан».
             if (isEdit && schedInp.value && ['in_process', 'recall'].includes(r.status)) payload.status = 'scheduled';
             if (isEdit) {
                 const { error } = await supabase.from('crm_requests').update(payload).eq('id', r.id);
-                if (error) { toast(error.message, 'fail'); return null; }
+                if (error) { toast(tr(error.message), 'fail'); return null; }
                 Object.assign(r, payload);
                 // CRM_MULTI_SERVICE_V1 — строки услуг пишутся и при РЕДАКТИРОВАНИИ.
                 // Раньше эта ветка возвращалась раньше saveLines(), и правка
@@ -1233,7 +1297,7 @@ async function paint() {
             const { data, error } = await supabase.from('crm_requests')
                 .insert({ ...payload, status: schedInp.value ? 'scheduled' : 'in_process', ...(uid() != null ? { created_by: uid() } : {}) })
                 .select().single();
-            if (error) { toast(error.message, 'fail'); return null; }
+            if (error) { toast(tr(error.message), 'fail'); return null; }
             // insert не возвращает join'ы — подставляем услугу из каталога, иначе
             // попап конверсии показал бы «#12» вместо названия.
             const row = data || { ...payload, id: null };
@@ -1268,7 +1332,7 @@ async function paint() {
                     status: p._reserved ? 'done' : 'pending',
                 })));
             } catch (e) {
-                toast('Услуги заявки не сохранились: ' + ((e && e.message) || e), 'fail');
+                toast(fmt('Услуги заявки не сохранились: {e}', { e: (e && e.message) || e }), 'fail');
             }
         }
 
@@ -1287,7 +1351,7 @@ async function paint() {
             title: 'Назначить дату каждой услуге — регистратура подхватит их в эти дни',
         }, Icon('Check', { size: 14 }), ' Записать на дату');
         scheduleBtn.addEventListener('click', () => {
-            if (!picked.length) { toast('Добавьте хотя бы одну услугу.', 'fail'); svcInp.focus(); return; }
+            if (!picked.length) { toast(tr('Добавьте хотя бы одну услугу.'), 'fail'); svcInp.focus(); return; }
             // CRM_REG_BEFORE_SCHEDULE_V1 — сначала карта пациента, потом врач и дата.
             //
             // Пациент, найденный в базе через поле ФИО, уже привязан — ему карту
@@ -1299,8 +1363,8 @@ async function paint() {
 
             const name = nameInp.value.trim();
             const phone = phoneInp.value.trim();
-            if (!name) { toast('Укажите ФИО пациента.', 'fail'); nameInp.focus(); return; }
-            if (!phone) { toast('Укажите телефон пациента.', 'fail'); phoneInp.focus(); return; }
+            if (!name) { toast(tr('Укажите ФИО пациента.'), 'fail'); nameInp.focus(); return; }
+            if (!phone) { toast(tr('Укажите телефон пациента.'), 'fail'); phoneInp.focus(); return; }
 
             patientRegistrationModal({
                 requestRow: r || null,
@@ -1325,6 +1389,13 @@ async function paint() {
             const ov = h('div', { class: 'modal', style: { zIndex: '160' } });
             const shut = () => ov.remove();
             ov.appendChild(h('div', { class: 'modal-backdrop', onclick: shut }));
+            // EASYMED_REVIEW crm-marketing-medreps-1 — дата строки в этом окне — дата
+            // и самой заявки (зеркало первой строки, syncPrimary): persist() пишет
+            // crm_requests.scheduled_date и «Записан» из schedInp. Без этого новый лид
+            // сохранялся «В обработке» без даты, а перенос — со старым днём, и
+            // автоматика «Не пришёл» закрывала заявку до нового дня. Форма под окном
+            // перерисовывается, чтобы показывать те же даты.
+            const datesChanged = () => { syncPrimary(); paintPicked(); };
 
             const rows = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
             const inputs = new Map();   // service_id -> <input type=date>
@@ -1335,7 +1406,7 @@ async function paint() {
                 for (const p of picked) {
                     const inp = h('input', { type: 'date', value: p.date || '',
                         style: { width: '155px', flex: '0 0 auto', padding: '7px 9px', border: '1px solid var(--ink-200)', borderRadius: '8px', fontFamily: 'inherit', fontSize: '13px' } });
-                    inp.addEventListener('change', () => { p.date = inp.value; });
+                    inp.addEventListener('change', () => { p.date = inp.value; datesChanged(); });
                     inputs.set(String(p.service_id), inp);
 
                     // CRM_LINE_DOCTOR_V1 — врач выбирается ТОЛЬКО там, где услуга
@@ -1373,8 +1444,8 @@ async function paint() {
                                 const { data, error } = await supabase.rpc('reserved_numbers', { doctor_id: Number(p.doctor_id), day: inp.value });
                                 if (error) throw error;
                                 const taken = (data && data.taken) || [];
-                                takenHint.textContent = taken.length ? ('Занятые №: ' + taken.join(', ')) : 'Все номера свободны.';
-                            } catch (e) { takenHint.textContent = 'Занятые №: не удалось получить (' + ((e && e.message) || e) + ')'; }
+                                takenHint.textContent = taken.length ? fmt('Занятые №: {list}', { list: taken.join(', ') }) : tr('Все номера свободны.');
+                            } catch (e) { takenHint.textContent = fmt('Занятые №: не удалось получить ({e})', { e: (e && e.message) || e }); }
                         };
                         hintRefreshers.push(refreshHint);
                         inp.addEventListener('change', refreshHint);
@@ -1385,7 +1456,7 @@ async function paint() {
                     rows.appendChild(h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', padding: '9px 11px', border: '1px solid var(--ink-100)', borderRadius: '10px' } },
                         h('div', { style: { flex: 1, minWidth: 0 } },
                             h('div', { style: { fontSize: '13px', fontWeight: 600, overflowWrap: 'anywhere' } }, p.name),
-                            h('div', { class: 'muted', style: { fontSize: '11.5px' } }, String(p.price || 0) + ' сум'),
+                            h('div', { class: 'muted', style: { fontSize: '11.5px' } }, fmt('{n} сум', { n: p.price || 0 })),
                             takenHint),
                         docCell, numCell, inp));
                 }
@@ -1396,21 +1467,23 @@ async function paint() {
                 style: { width: '160px', padding: '7px 9px', border: '1px solid var(--ink-200)', borderRadius: '8px', fontFamily: 'inherit', fontSize: '13px' } });
             const applyAll = h('button', { class: 'btn btn-outline btn-sm', type: 'button',
                 onclick: () => {
-                    if (!allInp.value) { toast('Выберите дату.', 'fail'); return; }
+                    if (!allInp.value) { toast(tr('Выберите дату.'), 'fail'); return; }
                     for (const p of picked) { p.date = allInp.value; const i = inputs.get(String(p.service_id)); if (i) i.value = allInp.value; }
+                    datesChanged();   // EASYMED_REVIEW crm-marketing-medreps-1
                     for (const f of hintRefreshers) f();   // QUEUE_RESERVATION_CRM_V1 — занятые № зависят от дня
-                    toast('Дата проставлена всем услугам.', 'ok');
+                    toast(tr('Дата проставлена всем услугам.'), 'ok');
                 } }, 'Применить ко всем');
 
             const saveAll = h('button', { class: 'btn btn-primary', type: 'button' }, Icon('Check', { size: 14 }), ' Сохранить и записать');
             saveAll.addEventListener('click', async () => {
+                syncPrimary();   // EASYMED_REVIEW crm-marketing-medreps-1 — заявка = даты из этого окна
                 const missing = picked.filter(p => !p.date);
-                if (missing.length) { toast('Без даты: ' + missing.map(p => p.name).join(', '), 'fail'); return; }
+                if (missing.length) { toast(fmt('Без даты: {list}', { list: missing.map(p => p.name).join(', ') }), 'fail'); return; }
                 // CRM_LINE_DOCTOR_V1 — услуга, требующая врача, без врача не
                 // сохраняется: регистратура получила бы строку, которую мастер
                 // записи не покажет в смете.
                 const noDoc = picked.filter(p => needsDoctor(p) && !p.doctor_id);
-                if (noDoc.length) { toast('Не выбран врач: ' + noDoc.map(p => p.name).join(', '), 'fail'); return; }
+                if (noDoc.length) { toast(fmt('Не выбран врач: {list}', { list: noDoc.map(p => p.name).join(', ') }), 'fail'); return; }
 
                 // QUEUE_RESERVATION_CRM_V1 — строки с введённым № бронируются ДО
                 // сохранения листа. Успевшая бронь тут же помечает свои строки
@@ -1420,7 +1493,7 @@ async function paint() {
                     service_id: p.service_id, name: p.name, doctor_id: p.doctor_id || null,
                     date: p.date || '', number: p.number || '', needsDoctor: reservable(p), reserved: !!p._reserved,
                 })));
-                if (plan.errors.length) { toast(plan.errors[0], 'fail'); return; }
+                if (plan.errors.length) { toast(tr(plan.errors[0]), 'fail'); return; }
                 saveAll.disabled = true;
                 const booked = [];
                 for (const c of plan.calls) {
@@ -1428,7 +1501,7 @@ async function paint() {
                         patient_id: linkedPatient.id, doctor_id: c.doctor_id, day: c.day, number: c.number, service_ids: c.service_ids,
                     });
                     if (error) {
-                        toast('Бронь №' + c.number + ' не создана: ' + error.message, 'fail');
+                        toast(fmt('Бронь №{n} не создана: {e}', { n: c.number, e: error.message }), 'fail');
                         saveAll.disabled = false;
                         for (const f of hintRefreshers) f();
                         return;
@@ -1436,14 +1509,14 @@ async function paint() {
                     for (const p of picked) {
                         if ((p.date || '') === c.day && Number(p.doctor_id) === c.doctor_id && c.service_ids.includes(p.service_id)) p._reserved = true;
                     }
-                    booked.push('№' + data.number + ' на ' + c.day);
+                    booked.push(fmt('№{n} на {day}', { n: data.number, day: c.day }));
                 }
                 const row = await persist();
                 if (!row) { saveAll.disabled = false; return; }
                 shut(); close();
                 toast(booked.length
-                    ? 'Записано услуг: ' + picked.length + '. Бронь: ' + booked.join(', ') + ' — счёт выставлен, оплата при визите.'
-                    : 'Записано услуг: ' + picked.length + ' — регистратура увидит каждую в свой день.', 'ok');
+                    ? fmt('Записано услуг: {n}. Бронь: {list} — счёт выставлен, оплата при визите.', { n: picked.length, list: booked.join(', ') })
+                    : fmt('Записано услуг: {n} — регистратура увидит каждую в свой день.', { n: picked.length }), 'ok');
                 await paint();
             });
 
@@ -1472,7 +1545,7 @@ async function paint() {
             saveBtn.disabled = true;
             const row = await persist();
             if (!row) { saveBtn.disabled = false; return; }
-            toast(isEdit ? 'Заявка обновлена.' : 'Заявка зафиксирована.', 'ok');
+            toast(tr(isEdit ? 'Заявка обновлена.' : 'Заявка зафиксирована.'), 'ok');
             close();
             await paint();
         });
@@ -1491,7 +1564,7 @@ async function paint() {
                     h('div', null,
                         h('h2', { style: { margin: 0, fontSize: '15px' } }, isEdit ? 'Заявка' : 'Новая заявка'),
                         h('div', { class: 'muted', style: { fontSize: '11.5px', marginTop: '1px' } },
-                            isEdit ? ('Создана ' + fmtDateTime(r.created_at)) : 'Найдите пациента клиники или зафиксируйте нового'))),
+                            isEdit ? fmt('Создана {at}', { at: fmtDateTime(r.created_at) }) : 'Найдите пациента клиники или зафиксируйте нового'))),
                 h('button', { class: 'modal-close', onclick: close }, '×')),
             h('div', { class: 'modal-body', style: { flex: '1 1 auto', alignContent: 'start' } },   // CRM_REQUEST_WIDE_V1 — кнопки прижаты к низу
                 field('ФИО', nameWrap, { required: true }),
@@ -1537,14 +1610,22 @@ async function paint() {
         let period = 30;   // дней; 0 = всё время
         const bodyEl = h('div', { class: 'modal-body', style: { overflowY: 'auto' } });
 
-        function rowsInPeriod() {
-            if (!period) return state.rows;
-            const from = Date.now() - period * 86400000;
-            return state.rows.filter(r => Date.parse(r.created_at || 0) >= from);
+        // EASYMED_REVIEW crm-marketing-medreps-3 — отчёт считает по ВСЕЙ базе за
+        // период, а не по заявкам, загруженным на доску (там закрытых — только
+        // CLOSED_LIMIT новейших): «Всё время» показывало не больше 800.
+        let seq = 0;
+        async function rowsInPeriod() {
+            const from = period ? Date.now() - period * 86400000 : null;
+            const rows = await fetchAllRows('id, status, source, created_at', from != null ? new Date(from) : null);
+            return from == null ? rows : rows.filter(r => Date.parse(r.created_at || 0) >= from);
         }
-        function paintReport() {
+        async function paintReport() {
+            const my = ++seq;
+            let rows;
+            try { rows = await rowsInPeriod(); }
+            catch (e) { if (my === seq) toast(fmt('Не удалось загрузить заявки: {e}', { e: (e && e.message) || e }), 'fail'); return; }
+            if (my !== seq) return;   // уже выбран другой период
             clear(bodyEl);
-            const rows = rowsInPeriod();
             const conv = rows.filter(r => r.status === CONVERT_STATUS).length;
             const lost = rows.filter(r => LOST_STATUSES.includes(r.status)).length;
             const rate = rows.length ? Math.round(conv / rows.length * 100) : 0;
@@ -1570,7 +1651,7 @@ async function paint() {
                 ...STATUSES.map(([k, l, kind]) => {
                     const n = rows.filter(r => r.status === k).length;
                     return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
-                        Tag(l + ' · ' + n, { kind, dot: true }));
+                        Tag(tr(l) + ' · ' + n, { kind, dot: true }));
                 })));
 
             // по источникам
@@ -1610,17 +1691,25 @@ async function paint() {
 
     // ---------------- EXCEL ----------------
     async function exportExcel() {
-        const rows = filtered();
-        if (!rows.length) { toast('Нет заявок для выгрузки.', 'fail'); return; }
+        // EASYMED_REVIEW crm-marketing-medreps-3 — выгрузка по всей базе с теми же
+        // фильтрами, что на доске (поиск, источник, период), а не по загруженному.
+        let rows;
+        try {
+            const since = state.period === 'custom' ? dayStart(state.customFrom) : periodStart(state.period);
+            rows = (await fetchAllRows(ROW_SELECT, since)).filter(r => matchesSearch(r) && inSource(r) && inPeriod(r));
+        } catch (e) { toast(fmt('Не удалось загрузить заявки: {e}', { e: (e && e.message) || e }), 'fail'); return; }
+        if (!rows.length) { toast(tr('Нет заявок для выгрузки.'), 'fail'); return; }
         try {
             const XLSX = await import('../../vendor/xlsx-0.20.3.mjs');
             const aoa = [
-                ['Имя', 'Телефон', 'Источник', 'Услуга', 'Дата записи', 'Комментарий', 'Статус', 'Пациент (MRN)', 'Дата'],
+                // EASYMED_REVIEW crm-marketing-medreps-8 — шапка, источник и статус — на языке экрана.
+                ['Имя', 'Телефон', 'Источник', 'Услуга', 'Дата записи', 'Комментарий', 'Статус', 'Пациент (MRN)', 'Дата'].map((c) => tr(c)),
                 ...rows.map(r => [
-                    r.full_name || '', r.phone || '', SOURCE_RU[r.source] || r.source || '',
-                    r.services ? r.services.name : '', r.scheduled_date || '', r.note || '', (STATUS_RU[r.status] || [r.status])[0],
+                    r.full_name || '', r.phone || '', tr(SOURCE_RU[r.source] || r.source || ''),
+                    r.services ? r.services.name : '', r.scheduled_date || '', r.note || '', tr((STATUS_RU[r.status] || [r.status])[0]),
                     r.patients ? (r.patients.mrn || r.patients.full_name || '') : '',
-                    (r.created_at || '').replace('T', ' ').slice(0, 16),
+                    // EASYMED_REVIEW crm-marketing-medreps-10 — местное время, а не срез UTC.
+                    localStamp(r.created_at),
                 ]),
             ];
             const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -1629,7 +1718,7 @@ async function paint() {
             XLSX.utils.book_append_sheet(wb, ws, 'CRM');
             XLSX.writeFile(wb, 'crm-requests.xlsx');
         } catch (e) {
-            toast('Не удалось сформировать Excel: ' + ((e && e.message) || e), 'fail');
+            toast(fmt('Не удалось сформировать Excel: {e}', { e: (e && e.message) || e }), 'fail');
         }
     }
 }

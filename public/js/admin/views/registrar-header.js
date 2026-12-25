@@ -9,7 +9,7 @@
 // before starting a new one, so navigating between views never stacks ticks.
 
 import { h, Icon } from '../ui.js';
-import { currentUser } from '../data.js';
+import { currentUser } from '../data.js?v=fin2';
 import { isModuleAllowed } from '../permissions.js';   // ROLE_AUDIT_V1 (fix #6)
 
 // RU weekday names, index = Date.getDay() (0 = Sunday).

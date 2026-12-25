@@ -88,6 +88,18 @@ export function buildTotalsAoaRow(data) {
     });
 }
 
+// SALES_KPI_I18N_V1 — таблица для Excel на языке экрана: подписи колонок, «(без автора)» и
+// «Итого» идут через tr(). Итоги встают под колонку по РУССКОЙ подписи (TOTALS_BY_LABEL),
+// поэтому сначала buildTotalsAoaRow, потом перевод. ФИО менеджеров и цифры — как есть.
+function exportAoa(d) {
+    const totals = buildTotalsAoaRow(d);
+    return [
+        d.columns.map((c) => tr(c)),
+        ...d.rows.map((r) => (r[0] === NO_AUTHOR_NAME ? [tr(NO_AUTHOR_NAME), ...r.slice(1)] : r)),
+        totals.map((v, i) => (i === 0 ? tr(v) : v)),
+    ];
+}
+
 const state = {
     preset: 'month',
     from: '',
@@ -180,16 +192,16 @@ function downloadBtn() {
             ev.currentTarget.disabled = true;
             try {
                 const XLSX = await import('../../vendor/xlsx-0.20.3.mjs');
-                const aoa = [d.columns, ...d.rows, buildTotalsAoaRow(d)];
+                const aoa = exportAoa(d);
                 const ws = XLSX.utils.aoa_to_sheet(aoa);
                 ws['!cols'] = d.columns.map((c) => ({ wch: c.length > 10 ? 22 : 13 }));
                 const wb = XLSX.utils.book_new();
                 XLSX.utils.book_append_sheet(wb, ws, 'KPI');
                 XLSX.writeFile(wb, `KPI менеджеров ${d.from}—${d.to}.xlsx`);
-                toast('Файл скачан', 'ok');
+                toast(tr('Файл скачан'), 'ok');
             } catch (e) {
                 console.error('[sales-kpi-report] download:', e);
-                toast('Не удалось скачать: ' + (e.message || e), 'fail');
+                toast(tr('Не удалось скачать: {e}').replace('{e}', () => String(e.message || e)), 'fail');
             } finally { ev.currentTarget.disabled = false; }
         },
     }, Icon('Download', { size: 14 }), ' Скачать Excel');
@@ -207,7 +219,7 @@ async function load() {
         state.loading = false;
         state.data = null;
         state.error = e.message || String(e);
-        toast(state.error, 'fail');
+        toast(tr(state.error), 'fail');
         paint();
         return;
     }

@@ -9,7 +9,7 @@ const DICT = {
       home: 'Bosh sahifa',
       doctors: 'Shifokorlar',
       services: 'Xizmatlar',
-      departments: "Bo'limlar",
+      departments: 'Boʻlimlar',
       about: 'Klinika haqida',
       contact: 'Aloqa',
       appointment: 'Qabulga yozilish',
@@ -17,13 +17,13 @@ const DICT = {
     },
     cta: {
       book: 'Qabulga yozilish',
-      call: "Qo'ng'iroq qilish",
-      directions: "Yo'nalishni ko'rish",
+      call: 'Qoʻngʻiroq qilish',
+      directions: 'Yoʻnalishni koʻrish',
       taxi: 'Taksi chaqirish',   // CONTACT_HOME_V1
       all_doctors: "Barcha shifokorlar",
       request: 'Ariza qoldirish',
       all_services: "Barcha xizmatlar",
-      all_departments: "Barcha bo'limlar",
+      all_departments: 'Barcha boʻlimlar',
       learn_more: "Batafsil",
     },
     form: {
@@ -41,19 +41,20 @@ const DICT = {
       evening: 'Kechqurun',
       submit: 'Yuborish',
       sent_title: 'Arizangiz qabul qilindi!',
-      sent_text: "Tez orada operatorimiz siz bilan bog'lanadi.",
-      error: "Xatolik yuz berdi. Iltimos, birozdan so'ng qayta urinib ko'ring.",
-      required: "Bu maydonni to'ldirish shart",
-      phone_invalid: "Telefon raqami noto'g'ri kiritildi",
+      sent_text: 'Tez orada operatorimiz siz bilan bogʻlanadi.',
+      error: 'Xatolik yuz berdi. Iltimos, birozdan soʻng qayta urinib koʻring.',
+      required: 'Bu maydonni toʻldirish shart',
+      phone_invalid: 'Telefon raqami notoʻgʻri kiritildi',
+      back: 'Formaga qaytish',   // EASYMED_REVIEW public-site-1
     },
     section: {
       services: 'Xizmatlarimiz',
       doctors: 'Shifokorlarimiz',
-      departments: "Bo'limlarimiz",
+      departments: 'Boʻlimlarimiz',
       testimonials: 'Bemorlarimiz fikri',
-      faq: 'Ko’p beriladigan savollar',
+      faq: 'Koʻp beriladigan savollar',
       why_us: 'Nega aynan biz?',
-      contacts: "Bog'lanish uchun",
+      contacts: 'Bogʻlanish uchun',
       other_services: 'Boshqa xizmatlar',
       news: 'Yangiliklar',
     },
@@ -61,28 +62,28 @@ const DICT = {
       preparation: 'Tayyorgarlik',
     },
     empty: {
-      services: "Xizmatlar tez orada qo'shiladi",
-      departments: "Bo'limlar tez orada qo'shiladi",
+      services: 'Xizmatlar tez orada qoʻshiladi',
+      departments: 'Boʻlimlar tez orada qoʻshiladi',
       faq: "Savollar hali kiritilmagan",
-      news: "Yangiliklar tez orada qo'shiladi",
+      news: 'Yangiliklar tez orada qoʻshiladi',
     },
     footer: {
       rights: 'Barcha huquqlar himoyalangan.',
     },
     notfound: {
       title: 'Sahifa topilmadi',
-      text: "Siz izlayotgan sahifa mavjud emas yoki ko'chirilgan.",
+      text: 'Siz izlayotgan sahifa mavjud emas yoki koʻchirilgan.',
     },
     price: {
       from: 'dan boshlab',
-      currency: "so'm",
+      currency: 'soʻm',
     },
     search: {
       placeholder: 'Xizmatni qidirish…',
       placeholder_doctors: 'Shifokorni qidirish…',   // DOC_FILTER_V1
       submit: 'Qidirish',
       all: 'Barchasi',
-      nothing: "So'rov bo'yicha hech narsa topilmadi",
+      nothing: 'Soʻrov boʻyicha hech narsa topilmadi',
       reset: 'Tozalash',
     },
     minutes: 'daqiqa',
@@ -116,7 +117,7 @@ const DICT = {
       label_hours: 'Ish vaqti',
       telegram_write: 'Telegramda yozish',
       form_title: 'Xabar yuboring',
-      callback_title: "Qo'ng'iroqqa buyurtma bering",
+      callback_title: 'Qoʻngʻiroqqa buyurtma bering',
     },
   },
   ru: {
@@ -160,6 +161,7 @@ const DICT = {
       error: 'Произошла ошибка. Пожалуйста, попробуйте ещё раз чуть позже.',
       required: 'Это поле обязательно для заполнения',
       phone_invalid: 'Неверный формат номера телефона',
+      back: 'Вернуться к форме',   // EASYMED_REVIEW public-site-1
     },
     section: {
       services: 'Наши услуги',
@@ -275,6 +277,7 @@ const DICT = {
       error: 'Something went wrong. Please try again in a moment.',
       required: 'This field is required',
       phone_invalid: 'Please enter a valid phone number',
+      back: 'Back to the form',   // EASYMED_REVIEW public-site-1
     },
     section: {
       services: 'Our services',
@@ -381,8 +384,12 @@ export function pickContent(jsonText, lang) {
   return out;
 }
 
+// EASYMED_REVIEW public-site-8 — приставка языка без учёта регистра: Express
+// монтирует /en и для /EN/, /En/, и редирект с выключенного языка
+// (langRouter в app.js) получает такой путь как есть. С регистро-зависимой
+// заменой /EN/doctors уводил 302 на самого себя без конца.
 export function langUrl(lang, path) {
-  return path.replace(/^\/(uz|ru|en)(?=\/|$)/, '/' + lang);
+  return path.replace(/^\/(uz|ru|en)(?=\/|$)/i, '/' + lang);
 }
 
 export function otherLangs(lang) {

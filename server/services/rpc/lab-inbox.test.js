@@ -82,6 +82,24 @@ test('привязка к нелабораторному заказу откло
   db.close();
 });
 
+// EASYMED_REVIEW lab-diagnostics-1 — «Привязать» к выданному заказу переписал бы
+// подписанный результат, оставив подпись на месте.
+test('привязка к выданному заказу отклоняется, подписанный результат не тронут', () => {
+  const { db, vs } = seed();
+  ingestMessage(db, { raw: oru(`LAB-${String(vs).padStart(6, '0')}`, 'WBC', '6.2') });
+  db.prepare("UPDATE lab_results SET verified_by=5, verified_at='2026-12-24T08:00:00Z' WHERE visit_service_id=?").run(vs);
+  db.prepare("UPDATE visit_services SET status='completed' WHERE id=?").run(vs);
+  ingestMessage(db, { raw: oru('1530', 'WBC', '19.4') });
+  const id = labInboxList(db, {}, lab).rows[0].id;
+
+  assert.throws(() => labInboxAttach(db, { id, order: String(vs) }, lab),
+    (e) => e.status === 400 && /уже выдан/.test(e.message));
+  const row = db.prepare('SELECT value, verified_at FROM lab_results WHERE visit_service_id=?').get(vs);
+  assert.deepEqual({ ...row }, { value: '6.2', verified_at: '2026-12-24T08:00:00Z' });
+  assert.equal(labInboxCount(db, {}, lab).open, 1, 'сообщение осталось в лотке');
+  db.close();
+});
+
 test('привязка к несуществующему заказу отклоняется', () => {
   const { db } = seed();
   ingestMessage(db, { raw: oru('1530') });
@@ -147,4 +165,75 @@ test('лоток открыт сотруднику с дополнительно
   const nurse = { id: 7, role: 'nurse' };
   assert.throws(() => labInboxCount(db, {}, nurse), /Доступ/);
   assert.equal(labInboxCount(db, {}, { ...nurse, extra_roles: ['lab'] }).open, 0);
+});
+
+// EASYMED_REVIEW lab-diagnostics-8 — действия в лотке не переписывают историю.
+//
+// 1. «Привязать» заново прогоняет приём, а приём отмечал прибор «на связи»: счётчик
+//    сообщений +1 и last_seen_at = сейчас. Анализатор, молчавший четыре дня, после
+//    привязки старого результата показывался «на связи».
+// 2. «Привязать» предлагался и для неразобранного ('rejected') сообщения: в бланк не
+//    писалось ничего, ответ был «ок», исходное закрывалось как «привязано вручную…», а
+//    в лотке появлялась новая открытая копия.
+// 3. «Убрать» не проверял, разобрано ли сообщение: со второго, устаревшего экрана оно
+//    переписывало запись о привязке на «убрано из лотка», хотя результат уже в бланке.
+test('lab-diagnostics-8: привязка не отмечает прибор «на связи» и не считает сообщение заново', () => {
+  const { db, vs } = seed();
+  ingestMessage(db, { raw: oru('1530'), peer: '10.0.0.5' });
+  // Прибор замолчал четыре дня назад.
+  db.prepare("UPDATE lab_devices SET last_seen_at = '2026-12-20T08:00:00Z'").run();
+  const before = { ...db.prepare('SELECT name, messages, last_seen_at FROM lab_devices').get() };
+  assert.equal(before.messages, 1);
+
+  const id = labInboxList(db, {}, lab).rows[0].id;
+  assert.equal(labInboxAttach(db, { id, order: String(vs) }, lab).status, 'applied');
+
+  const after = { ...db.prepare('SELECT name, messages, last_seen_at FROM lab_devices').get() };
+  assert.deepEqual(after, before, 'привязка — работа лаборанта, а не новое сообщение прибора');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM lab_results WHERE visit_service_id=?').get(vs).n, 1, 'результат записан');
+  db.close();
+});
+
+test('lab-diagnostics-8: неразобранное сообщение не привязывается и не плодит копию', () => {
+  const { db, vs } = seed();
+  const qry = 'MSH|^~\\&|BC-20|LAB|EASYMED|CLINIC|20261024100000||QRY^Q02|M2|P|2.3.1\r';
+  assert.equal(ingestMessage(db, { raw: qry }).status, 'rejected');
+  const msg = labInboxList(db, {}, lab).rows[0];
+  assert.equal(msg.status, 'rejected');
+  const rowsBefore = db.prepare('SELECT COUNT(*) n FROM lab_device_messages').get().n;
+
+  assert.throws(() => labInboxAttach(db, { id: msg.id, order: String(vs) }, lab),
+    (e) => e.status === 400 && /не разобрано/.test(e.message));
+
+  const row = db.prepare('SELECT resolved_at, detail, visit_service_id FROM lab_device_messages WHERE id=?').get(msg.id);
+  assert.equal(row.resolved_at, null, 'сообщение осталось в лотке открытым');
+  assert.equal(row.visit_service_id, null);
+  assert.doesNotMatch(row.detail, /привязано вручную/);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM lab_device_messages').get().n, rowsBefore, 'копии в лотке нет');
+  assert.equal(labInboxCount(db, {}, lab).open, 1);
+  assert.equal(db.prepare('SELECT status FROM visit_services WHERE id=?').get(vs).status, 'collected', 'заказ не тронут');
+  db.close();
+});
+
+test('lab-diagnostics-8: «Убрать» уже привязанное сообщение отказывает и не переписывает историю', () => {
+  const { db, vs } = seed();
+  ingestMessage(db, { raw: oru('1530') });
+  const id = labInboxList(db, {}, lab).rows[0].id;
+  labInboxAttach(db, { id, order: String(vs) }, lab);
+  const attached = { ...db.prepare('SELECT resolved_at, resolved_by, detail FROM lab_device_messages WHERE id=?').get(id) };
+  assert.match(attached.detail, /привязано вручную к заказу/);
+
+  // Второй экран, открытый до привязки, жмёт «Убрать».
+  assert.throws(() => labInboxDismiss(db, { id, reason: 'stale' }, lab),
+    (e) => e.status === 400 && /уже разобрано/.test(e.message));
+  const row = { ...db.prepare('SELECT resolved_at, resolved_by, detail FROM lab_device_messages WHERE id=?').get(id) };
+  assert.deepEqual(row, attached, 'запись о привязке осталась прежней');
+
+  // Дважды убрать тоже нельзя: первая причина остаётся в истории.
+  ingestMessage(db, { raw: oru('1531') });
+  const id2 = labInboxList(db, {}, lab).rows[0].id;
+  labInboxDismiss(db, { id: id2, reason: 'контроль качества' }, lab);
+  assert.throws(() => labInboxDismiss(db, { id: id2, reason: 'другое' }, lab), /уже разобрано/);
+  assert.match(db.prepare('SELECT detail FROM lab_device_messages WHERE id=?').get(id2).detail, /контроль качества/);
+  db.close();
 });

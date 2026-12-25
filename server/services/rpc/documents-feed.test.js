@@ -211,3 +211,18 @@ test('новые документы идут первыми', () => {
   assert.equal(feed(db, {}).rows[0].visit_service_id, newer);
   db.close();
 });
+
+// EASYMED_REVIEW clinical-documents-funds-4 — строка ленты открывает архив пациента, и
+// бланки оттуда печатаются из того, что она принесла. Без пола и даты рождения анализ
+// выходил с «Дата рождения —», «Пол —» и без своей нормы у показателей с нормой по полу.
+test('строка несёт пол и дату рождения пациента — для бланков из архива', () => {
+  const db = seed();
+  db.prepare("UPDATE patients SET gender = 'female', date_of_birth = '1990-05-14' WHERE id = 1").run();
+  const d = day(db, 0);
+  addResult(db, line(db, visit(db, 1, d), 1), 'HGB');
+
+  const row = feed(db, { from: d, to: d }).rows[0];
+  assert.equal(row.gender, 'female');
+  assert.equal(row.date_of_birth, '1990-05-14');
+  db.close();
+});

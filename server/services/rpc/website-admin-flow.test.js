@@ -690,9 +690,10 @@ test('website-requests: вьюха — фильтр (тип+статус) → з
 // переименованная секция сломала этот тест, а не молча осталась неотрисованной.
 //
 // Данные посажены по каждому источнику отдельно (см. заголовок
-// website-report.js): rollup-строки website_stats_daily для kpis (кроме
-// appointment_requests)/by_day/top_pages/sources/devices; сами строки
-// website_requests для appointment_requests/request_types/request_statuses/
+// website-report.js): rollup-строки website_stats_daily для сессий и просмотров
+// (kpis, by_day), top_pages/sources/devices; сами строки website_requests для
+// kpis.requests/by_day.requests (website-admin-3: свёртку 'requests' отчёт больше
+// не читает), appointment_requests/request_types/request_statuses/
 // peak_hours/peak_weekdays (спам везде исключён явно); JOIN на crm_requests
 // для crm_outcomes. Все счётчики в разрезах подобраны БЕЗ равных сумм, чтобы
 // ORDER BY count DESC не зависел от порядка вставки (недетерминированного при
@@ -763,7 +764,7 @@ test('website-report: вьюха шлёт website_report({from,to}) — форм
   assert.equal(out.kpis.visitors, 40, 'visitors ≈ sessions — своего счётчика уникальных посетителей нет');
   assert.equal(out.kpis.sessions, 40);
   assert.equal(out.kpis.pageviews, 120);
-  assert.equal(out.kpis.requests, 3, 'kpis.requests — из rollup-счётчика, а не COUNT(website_requests)');
+  assert.equal(out.kpis.requests, 3, 'kpis.requests — COUNT(website_requests) без спама, как разрезы (website-admin-3)');
   assert.equal(out.kpis.appointment_requests, 2, 'обе заявки «на приём», спам не считается');
   assert.equal(out.kpis.conversion_pct, 7.5, '3/40 * 100 = 7.5%');
 

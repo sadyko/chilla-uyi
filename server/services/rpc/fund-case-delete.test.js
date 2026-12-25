@@ -122,3 +122,19 @@ test('«Отказ» и удаление — разные вещи', () => {
   assert.equal(row.deleted_at, null, 'отказ НЕ помечает заявку удалённой');
   db.close();
 });
+
+// EASYMED_REVIEW clinical-documents-funds-3 — возврат и его запись в истории — одно
+// целое, как у удаления. Не записалось событие — заявка остаётся удалённой, а не
+// возвращается молча, без следа «кто вернул».
+test('возврат атомарен: не записалась история — заявка остаётся удалённой', () => {
+  const { db, caseId } = seed();
+  fundCaseDelete(db, { case_id: caseId, reason: 'по ошибке' }, admin);
+  db.exec(`CREATE TRIGGER t_no_restore_event BEFORE INSERT ON fund_case_events
+           WHEN NEW.kind = 'restored' BEGIN SELECT RAISE(ABORT, 'история недоступна'); END`);
+  assert.throws(() => fundCaseRestore(db, { case_id: caseId }, admin), /история недоступна/);
+  const row = db.prepare('SELECT deleted_at, delete_reason FROM fund_cases WHERE id = ?').get(caseId);
+  assert.ok(row.deleted_at, 'заявка по-прежнему удалена');
+  assert.equal(row.delete_reason, 'по ошибке', 'причина удаления на месте');
+  assert.equal(fundCaseDeletedList(db, {}, admin).rows.length, 1, 'и по-прежнему в «Удалённых заявках»');
+  db.close();
+});

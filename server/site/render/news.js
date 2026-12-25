@@ -11,11 +11,18 @@ import { t, pickContent } from '../i18n.js';
 import { getSettings, publishedPosts, postBySlug } from '../content.js';
 import { mediaUrl } from './helpers.js';
 import { absUrl } from '../seo.js';
+import { localDate } from '../../services/domain/day.js';
 
 // published_at — строка вида 'YYYY-MM-DDTHH:MM:SSZ' (strftime в RPC); формат
 // вывода один на все три языка (см. бриф задачи) — DD.MM.YYYY.
-function formatDate(iso) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+//
+// EASYMED_REVIEW public-site-7 — метка хранится в UTC, а показывается день
+// клиники (localDate из domain/day.js, как и везде в ЕРП): новость,
+// опубликованная в 02:30 25.12 по Ташкенту, — это 25.12, а не 24.12 по UTC.
+function formatDate(db, iso) {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(String(iso || ''))) return '';
+  const day = db.prepare(`SELECT ${localDate('?')} d`).get(String(iso)).d;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || '');
   return m ? `${m[3]}.${m[2]}.${m[1]}` : '';
 }
 
@@ -26,7 +33,7 @@ function paragraphs(text) {
     .map((p) => `<p>${esc(p)}</p>`).join('');
 }
 
-function postCard(lang, p) {
+function postCard(db, lang, p) {
   const c = pickContent(p.content, lang);
   if (!c.title) return '';
   const cover = mediaUrl(p.cover_path);
@@ -36,7 +43,7 @@ function postCard(lang, p) {
     // (the whole point of width/height, avoiding layout shift) is wrong.
     ? `<img src="${esc(cover)}" alt="${esc(c.title)}" loading="lazy" width="480" height="270">`
     : '';
-  const dateStr = formatDate(p.published_at);
+  const dateStr = formatDate(db, p.published_at);
   return `<a class="news-card" href="/${lang}/news/${esc(encodeURIComponent(p.slug))}">
 ${media ? `<div class="news-card__cover">${media}</div>` : ''}
 <div class="news-card__body">
@@ -51,7 +58,7 @@ export function renderNews(db, lang) {
   const settings = getSettings(db);
   const clinicName = settings.clinic_name || 'EasyMed Light';
   const posts = publishedPosts(db);
-  const cards = posts.map((p) => postCard(lang, p)).filter(Boolean).join('');
+  const cards = posts.map((p) => postCard(db, lang, p)).filter(Boolean).join('');
   const body = `<section class="section news-list">
 <div class="container">
 <div class="section-head"><h1>${esc(t(lang, 'nav.news'))}</h1></div>
@@ -77,7 +84,7 @@ export function renderPost(db, lang, slug) {
   const baseUrl = typeof settings.seo?.base_url === 'string' ? settings.seo.base_url.trim() : '';
 
   const cover = mediaUrl(p.cover_path);
-  const dateStr = formatDate(p.published_at);
+  const dateStr = formatDate(db, p.published_at);
   const media = cover
     ? `<img src="${esc(cover)}" alt="${esc(c.title)}" loading="lazy" width="960" height="540">`
     : '';

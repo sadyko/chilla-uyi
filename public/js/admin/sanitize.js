@@ -9,9 +9,18 @@
 // service-workspace.js so both the consultation editor and the Documents
 // template view share one audited implementation.
 
+// EASYMED_REVIEW client-shell-4 — NOSCRIPT and the other raw-text / inert containers.
+// DOMParser runs with scripting OFF, so <noscript> content parses as markup and
+// <p title="</noscript><img onerror=…>"> looks like a harmless attribute. Written into
+// the live page (scripting ON) <noscript> is raw text up to the first «</noscript>»,
+// and on browsers that do not escape < > in attributes when serializing (before
+// Chrome 138 / Firefox 140 — Chrome 109 is the last for Windows 7/8) the <img> becomes
+// a real tag. TEMPLATE content is not walked at all; NOEMBED/NOFRAMES/XMP/PLAINTEXT/
+// TITLE are parsed differently in other contexts. None of them is doctor formatting.
 const BAD_TAGS = new Set([
     'SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META',
     'BASE', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SVG', 'MATH',
+    'NOSCRIPT', 'TEMPLATE', 'NOEMBED', 'NOFRAMES', 'XMP', 'PLAINTEXT', 'TITLE',
 ]);
 
 export function escapeHtml(input) {

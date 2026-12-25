@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { startSite } from './app.test.js';
 import { seedSite } from './content.test.js';
 import { invalidateContentCache } from './content.js';
+import { esc } from './render/layout.js';
+import { t } from './i18n.js';
 import { _setSender } from './notify.js'; // WEBSITE_V1 (задача W3-5)
 import { encryptToken, loadOrCreateKey } from '../services/telegram/crypto.js';
 import fs from 'node:fs';
@@ -221,6 +223,56 @@ test('битый JSON и слишком большое тело — 4xx JSON-к�
   } finally { server.close(); }
 });
 
+// EASYMED_REVIEW public-site-1 — форма без JS (обычный POST, ответ ждёт HTML),
+// не прошедшая проверку, получала голый английский JSON без шапки сайта, и выход
+// оставался один — кнопка «Назад». Теперь это страница сайта на языке формы:
+// причина словами из словаря (form.phone_invalid / form.required) и ссылка
+// обратно на страницу формы. JSON-клиент (site.js) по-прежнему получает JSON.
+function noJsPost(base, fields) {
+  return fetch(base + '/api/requests', {
+    method: 'POST', redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'text/html,application/xhtml+xml' },
+    body: new URLSearchParams({ type: 'callback', website: '', ts: String(NOW - 10_000), ...fields }).toString(),
+  });
+}
+
+test('форма без JS: ошибка заявки — страница сайта на языке формы со ссылкой назад, а не JSON', async () => {
+  const { server, base, db } = await startSite(seedSite);
+  invalidateContentCache();
+  try {
+    let res = await noJsPost(base, { name: 'Test Bemor', phone: '90 12 34', lang: 'uz', page: '/uz/contact' });
+    assert.equal(res.status, 400);
+    assert.match(res.headers.get('content-type') || '', /text\/html/);
+    let html = await res.text();
+    assert.match(html, /<html lang="uz">/);
+    assert.ok(html.includes(esc(t('uz', 'form.phone_invalid'))), 'причина по-узбекски');
+    assert.ok(!html.includes('Phone is invalid'), 'без английского текста сервера');
+    assert.match(html, /<a class="btn btn-primary btn-lg" href="\/uz\/contact">/, 'ссылка обратно на форму');
+
+    res = await noJsPost(base, { name: '   ', phone: '+998 90 000 00 41', lang: 'ru', page: '/ru/contact' });
+    assert.equal(res.status, 400);
+    html = await res.text();
+    assert.match(html, /<html lang="ru">/);
+    assert.ok(html.includes(esc(t('ru', 'form.required'))), 'имя из одних пробелов — «обязательно для заполнения»');
+    assert.ok(html.includes(esc(t('ru', 'form.name'))), 'и названо, какое поле');
+
+    // Поле page приходит от посетителя: чужой адрес не становится ссылкой.
+    res = await noJsPost(base, { name: '', phone: '1', lang: 'en', page: '//evil.example/x' });
+    assert.equal(res.status, 400);
+    html = await res.text();
+    assert.ok(!html.includes('evil.example'), 'внешний адрес не попадает на страницу');
+    assert.match(html, /<a class="btn btn-primary btn-lg" href="\/en\/">/, 'ссылка назад — на главную своего языка');
+
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM website_requests').get().c, 0, 'ни одна заявка не сохранена');
+
+    const json = await fetch(base + '/api/requests', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(goodBody({ phone: '12' })) });
+    assert.equal(json.status, 400);
+    assert.match(json.headers.get('content-type') || '', /application\/json/, 'JSON-клиент получает JSON, как и раньше');
+  } finally { server.close(); }
+});
+
 // WEBSITE_V1 (задача W3-5) — уведомление в Telegram о новой заявке.
 test('W3-5: не-спам заявка шлёт ровно одно уведомление в настроенный чат', async () => {
   const { server, base, db } = await startSite(seedSite);
@@ -311,4 +363,26 @@ test('W3-5: недоступный Telegram не портит заявку — 2
     _setSender(null);
     server.close();
   }
+});
+
+// EASYMED_REVIEW public-site-6 — у двух отказов проверки свой код: по нему
+// site.js выбирает текст формы на языке страницы (form.phone_invalid,
+// form.required), а не общий «попробуйте позже». Статус прежний — 400.
+test('отказ проверки: свой код у телефона и у имени, статус 400', async () => {
+  const { server, base } = await startSite(seedSite);
+  invalidateContentCache();
+  try {
+    const post = (over) => fetch(base + '/api/requests', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(goodBody(over)) });
+    let res = await post({ phone: '90 12 34' });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error.code, 'phone_invalid');
+    res = await post({ full_name: '   ' });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error.code, 'name_required');
+    res = await post({ type: 'nonsense' });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error.code, 'bad_request', 'прочие отказы — прежний код');
+  } finally { server.close(); }
 });

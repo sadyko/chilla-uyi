@@ -158,7 +158,7 @@ export function babyHourlyCard(admissionId, opts = {}) {
         (async () => {
             await load();   // свежие записи: соседний пост мог дописать час минуту назад
             let s = {};
-            try { s = (await import('./doc-settings.js?v=sep04cut')).loadDocSettings() || {}; }
+            try { s = (await import('./doc-settings.js?v=fin2')).loadDocSettings() || {}; }
             catch (e) { console.warn('[ward] doc settings:', errText(e)); }   // без логотипа лист всё равно печатается
             // Бумажный лист клиники ведётся по-русски, на каком бы языке ни был экран.
             const html = buildHourlyPrintHtml({

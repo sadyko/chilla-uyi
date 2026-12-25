@@ -369,7 +369,9 @@ test('en: «Остатки денег» — с датой и без, с несв
   assert.equal(lastToast().textContent, 'Opening balances saved');
 }));
 
-test('en: постоянный отказ сервера в тосте — переведён; с подставленным текстом — как пришёл', () => inEn(async () => {
+// EASYMED_REVIEW client-i18n-4 — отказ со значением внутри («Статья «{name}» отключена.») раньше
+// оставался русским; теперь его узнаёт шаблон (SERVER_TEMPLATES, i18n.js). Имя статьи — данные, как есть.
+test('en: отказ сервера в тосте — переведён, и постоянный, и со значением внутри', () => inEn(async () => {
   base();
   const root = mkEl('div');
   await renderFinOps(root);
@@ -383,7 +385,7 @@ test('en: постоянный отказ сервера в тосте — пе�
     return lastToast().textContent;
   };
   assert.equal(await tryVoid('Операция уже отменена.'), 'The operation is already cancelled.');
-  assert.equal(await tryVoid('Статья «Аренда» отключена.'), 'Статья «Аренда» отключена.');
+  assert.equal(await tryVoid('Статья «Аренда» отключена.'), 'The category «Аренда» is turned off.');
 }));
 
 test('en: «Статьи» и окно статьи', () => inEn(async () => {

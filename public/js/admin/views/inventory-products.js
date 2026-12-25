@@ -7,8 +7,8 @@
 //   dispense_item / void_dispense (visit-bill.js — unrelated, do not touch).
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, field, checkField } from '../ui.js';
-import { fetchGuard, fmtPrice, fmtQty, CATEGORY_LABEL, selStyle, numStyle, isLowStock } from './inventory-shared.js';
-import { openSupplierModal } from './inventory-suppliers.js';   // ADD_PRODUCT_EASYMED_V1 — «+ Новый поставщик» из карточки товара
+import { fetchGuard, fmtPrice, fmtQty, CATEGORY_LABEL, selStyle, numStyle, isLowStock } from './inventory-shared.js?v=fin2';
+import { openSupplierModal } from './inventory-suppliers.js?v=fin2';   // ADD_PRODUCT_EASYMED_V1 — «+ Новый поставщик» из карточки товара
 
 const productRefs = { tbody: null, emptyEl: null, totalEl: null };
 
@@ -380,7 +380,9 @@ function openProductModal(p, onSaved) {
 
             toast('Сохранено', 'ok');
             close();
-            if (typeof onSaved === 'function') await onSaved();
+            // EASYMED_REVIEW inventory-procurement-7 — сохранённая строка уходит вызвавшему:
+            // «Принять → Новый товар» добавляет строку прихода именно для неё.
+            if (typeof onSaved === 'function') await onSaved(saved || null);
         } catch (e) {
             toast((e && e.message) || 'Не удалось сохранить товар.', 'fail');
             saveBtn.disabled = false;
@@ -562,10 +564,13 @@ export function openReceiveModal(onSaved) {
 
     const newProductBtn = h('button', {
         class: 'btn', type: 'button', style: { flex: '0 0 auto' },
-        onclick: () => openProductModal(null, async () => {
+        // EASYMED_REVIEW inventory-procurement-7 — строка для СОХРАНЁННОГО товара, а не
+        // для самого большого id в списке: список — только активные и первые 1000 по
+        // названию, новый товар (неактивный или 1001-й) мог в него не попасть.
+        onclick: () => openProductModal(null, async (saved) => {
             await loadProducts();
-            const newest = st.products.reduce((a, b) => (!a || b.id > a.id ? b : a), null);
-            if (newest) addLineFor(newest);
+            if (!saved || saved.id == null) return;
+            addLineFor(st.products.find(x => x.id === saved.id) || saved);
         }),
     }, Icon('Plus', { size: 14 }), ' Новый товар');
 
@@ -605,7 +610,9 @@ export function openReceiveModal(onSaved) {
         if (!st.lines.length) { toast('Добавьте хотя бы один товар.', 'fail'); return; }
         for (const ln of st.lines) {
             if (!(Number(ln.qty) > 0)) { toast('Кол-во должно быть больше нуля: ' + ln.product.name, 'fail'); return; }
-            if (!(Number(ln.unitCost) >= 0)) { toast('Укажите цену за единицу: ' + ln.product.name, 'fail'); return; }
+            // Пустая цена — не 0: Number(null) === 0 провёл бы приход по нулю и занизил
+            // среднюю себестоимость. Набранный 0 допустим.
+            if (ln.unitCost == null || ln.unitCost === '' || !(Number(ln.unitCost) >= 0)) { toast('Укажите цену за единицу: ' + ln.product.name, 'fail'); return; }
         }
         saveBtn.disabled = true; saveBtn.textContent = 'Проводим…';
         try {

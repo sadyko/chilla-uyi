@@ -16,26 +16,34 @@
 // (rpc/deposits.js), выручкой депозит не становится.
 
 import { supabase } from '../../supabase.js';
-import { tr } from '../i18n.js';
+import { tr, serverText } from '../i18n.js';
 // USD_PAY_V1_I18N — строки с числами: ключ с {n}, как у bed-bookings.js и license-guard.js.
 const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));
+// EASYMED_REVIEW client-i18n-2 — то же, но {слот} — элемент (жирное имя, сумма): фраза
+// переводится целиком, а не кусками вокруг <strong>. Порядок слов — из перевода.
+const fmtEls = (key, vars) => tr(key).split(/(\{\w+\})/).filter(Boolean)
+    .map((p) => { const m = /^\{(\w+)\}$/.exec(p); return m ? vars[m[1]] : document.createTextNode(p); });
+// Отказ сервера после «Не удалось …: » — переведённый (serverText), а не как пришёл.
+const errOf = (e) => serverText((e && e.message) || String(e));
 import { h, Icon, clear, toast, Tag, StatusTag, Avatar, field, fmtDateTime, initials, avColor } from '../ui.js';
-import { printableSheet } from './doc-settings.js?v=sep04cut';
+import { printableSheet } from './doc-settings.js?v=fin2';
 import { moneyField as moneyfy, moneyFieldValue as moneyVal } from '../../shared/money-field.js?v=mf1';   // MONEY_INPUT_V2
 import { moneyReceived } from '../../shared/cashier-print.js?v=cp1';   // CASHIER_NO_UNPAID_PRINT_V1
 import { depositChipAgg, CHIP_NOTE } from './deposit-chip.js?v=dc1';               // DEPOSIT_VISIBLE_V1
-import { performersByItem, ticketByItemFrom, groupItemsByTicket, groupTotal, ticketsFor } from './receipt-print.js?v=rp5';   // INVOICE_QUEUE_V1 — тот же сбор талонов, что у чека   // CASH_CHECK_PRINT_V1 — бланк «Кассовый чек» из Настройки → Документы
+import { performersByItem, ticketByItemFrom, groupItemsByTicket, groupTotal, ticketsFor, applyPaidByTicket } from './receipt-print.js?v=fin2';   // INVOICE_QUEUE_V1 — тот же сбор талонов, что у чека   // CASH_CHECK_PRINT_V1 — бланк «Кассовый чек» из Настройки → Документы
 
 // WALLET_CAP_V1 — потолок списания с депозита; правило общее с тестами и с
 // сервером, который тот же предел проверяет ещё раз (billing.js).
-import { clampWalletAmount, walletCap } from '../../shared/payment-methods.js?v=wc1';
+import { clampWalletAmount, walletCap, METHOD_RU } from '../../shared/payment-methods.js?v=wc1';
 import { parseRate, parseUsd, usdValue, payPlan, formatUsd, formatRate, usdPaymentsNote } from '../../shared/fx.js?v=fx1';   // USD_PAY_V1
-import { openFxWindow } from './fx-window.js?v=fxw1';   // FX_DESK_V1 — тот же адрес, что у «Финансы»: один модуль, не два
+import { openFxWindow } from './fx-window.js?v=fin2';   // FX_DESK_V1 — тот же адрес, что у «Финансы»: один модуль, не два
 import { searchTokens, searchOrTerms } from '../patient-search.js?v=ps3';   // CASH_DEPOSIT_V1 — тот же поиск пациента, что у списка пациентов
 
-const METHOD_RU = { cash: 'Наличные', card: 'Карта', transfer: 'Перевод', acquiring: 'Эквайринг', usd: 'Доллары' };   // USD_PAY_V1
+// METHOD_RU_WALLET_V1 — подписи способов оплаты — общие (shared/payment-methods.js, импорт
+// выше): своя копия здесь не знала 'wallet', и оплата с депозита шла на чек, в историю
+// и в колонку «Оплата» словом «wallet». Общий словарь — тот же, плюс «Кошелёк».
 // DEPOSIT_METHOD_BY_CASHIER_V1 — у ДЕПОЗИТА три способа, а не четыре: их берут
-// у окошка. METHOD_RU выше шире, потому что описывает ещё и старые платежи, где
+// у окошка. METHOD_RU шире, потому что описывает ещё и старые платежи, где
 // «Перевод» встречается. Живёт на уровне модуля — окно приёма (ниже) вне
 // paintDeposits, и держать словарь внутри значило бы прятать его от окна.
 const DEP_METHODS = [['cash', 'Наличные'], ['card', 'Карта'], ['acquiring', 'Эквайринг']];
@@ -62,6 +70,8 @@ function fmtDobAge(iso) {
 }
 
 // USD_PAY_V1 — payNote: строка про доллары («Получено $100 по курсу …») вместо названия способа.
+// RECEIPT_PAID_DEBT_V1 — paidAmt — сколько по счёту принято ВСЕГО (с этой оплатой): меньше
+// суммы счёта — на чеках принятое и «Остаток долга» (applyPaidByTicket), иначе как раньше.
 async function printFiscalCheck(inv, paidAmt, method, payNote = '') {
     try {
         const { data: items } = await supabase.from('invoice_items')
@@ -134,11 +144,13 @@ async function printFiscalCheck(inv, paidAmt, method, payNote = '') {
                 subtotal: sub,
                 discount: disc,
                 total: sub - disc,
-                paid: sub - disc,   // оплачено = к оплате по этому талону
+                paid: sub - disc,   // оплачено = к оплате по этому талону (долг — ниже)
                 // Талон у чека ровно один — он и есть причина, по которой чек отдельный.
                 queue: g.ticket ? [{ service: '', label: g.ticket.label, number: g.ticket.number, key: g.ticket.key, room: g.ticket.room || '' }] : [],
             };
         });
+        // RECEIPT_PAID_DEBT_V1 — частичная оплата или долг: на чеке принятое, а не сумма чека.
+        applyPaidByTicket(perTicket, paidAmt, inv);
         printableSheet({ type: 'fiscal', idLine: inv.invoice_number || String(inv.id),
             dataList: perTicket.length ? perTicket : [{ ...head, ...(payNote ? { payMethod: payNote } : {}), docNo: inv.invoice_number || String(inv.id),
                 items: [], subtotal: inv.subtotal, discount: inv.discount_amount, total: inv.total_amount, paid: paidAmt, queue }] });
@@ -285,7 +297,7 @@ async function paint(root) {
         summary = data;
     } catch (e) {
         root.appendChild(h('div', { class: 'card', style: { padding: '18px' } },
-            h('div', { class: 'empty' }, 'Не удалось загрузить кассу: ' + ((e && e.message) || e))));
+            h('div', { class: 'empty' }, fmt('Не удалось загрузить кассу: {e}', { e: errOf(e) }))));
         return;
     }
 
@@ -318,10 +330,10 @@ function openShiftModal(root) {
         'Открыть смену',
         async () => {
             const v = moneyVal(floatInp);
-            if (!Number.isFinite(v) || v < 0) { toast('Укажите корректный начальный остаток.', 'fail'); return false; }
+            if (!Number.isFinite(v) || v < 0) { toast(tr('Укажите корректный начальный остаток.'), 'fail'); return false; }
             const { error } = await supabase.rpc('open_cash_shift', { opening_float: v });
-            if (error) { toast((error.message) || 'Не удалось открыть смену.', 'fail'); return false; }
-            toast('Смена открыта', 'ok');
+            if (error) { toast(serverText(error.message || 'Не удалось открыть смену.'), 'fail'); return false; }
+            toast(tr('Смена открыта'), 'ok');
             await paint(root);
             return true;
         });
@@ -366,7 +378,8 @@ function shiftBanner(root, summary) {
             h('div', { style: { color: '#fff', fontWeight: 700, fontSize: '15px' } },
                 (summary.cashier_name || 'Кассир') + (summary.branch_name ? ' · ' + summary.branch_name : '')),
             h('div', { style: { color: 'rgba(255,255,255,0.75)', fontSize: '12px', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                `Смена ${shiftNo(shift)} · открыта ${fmtRuShort(shift.opened_at)} · ${totals.count} transactions`,
+                // CASHIER_I18N_V1 — строка с числами — ключ с {полями}; было английское «transactions».
+                fmt('Смена {no} · открыта {at} · {n} платеж.', { no: shiftNo(shift), at: fmtRuShort(shift.opened_at), n: totals.count }),
                 stale ? h('span', {
                     style: {
                         background: '#fbe8b5', color: '#7a5b00', borderRadius: '999px',
@@ -412,24 +425,23 @@ function dayPickerModal(root) {
                 if (overlay) overlay.remove();
                 await showDay(root, null);
             },
-        }, Icon('Refresh', { size: 13 }), ' Вернуться к сегодня')
+        }, Icon('Refresh', { size: 13 }), ' ', 'Вернуться к сегодня')
         : null;
 
     modal('Счета за другой день', 'Calendar',
         [
-            field('День', inp, { required: true }),
+            // EASYMED_REVIEW client-i18n-2 — «Дата», не «День»: в словаре «День» — время суток («Afternoon»).
+            field('Дата', inp, { required: true }),
             h('p', { class: 'muted', style: { fontSize: '12px', margin: '2px 0 0' } },
-                'Покажем счета, которые в этот день выставили или оплатили. '
-                + 'Статусы — текущие: счёт, выставленный тогда и оплаченный позже, '
-                + 'будет отмечен оплаченным.'),
+                'Покажем счета, которые в этот день выставили или оплатили. Статусы — текущие: счёт, выставленный тогда и оплаченный позже, будет отмечен оплаченным.'),
             h('p', { class: 'muted', style: { fontSize: '12px', margin: '2px 0 0' } },
                 'Смена, плитки и отчёты наверху остаются сегодняшними — они про открытую кассу, а не про дату.'),
         ],
         'Показать',
         async () => {
             const v = inp.value;
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { toast('Выберите день.', 'fail'); return false; }
-            if (v > max) { toast('Будущий день показать нечем.', 'fail'); return false; }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { toast(tr('Выберите день.'), 'fail'); return false; }
+            if (v > max) { toast(tr('Будущий день показать нечем.'), 'fail'); return false; }
             await showDay(root, v === max ? null : v);
             return true;
         }, 420, backToToday);
@@ -484,7 +496,7 @@ function kpiTiles(summary) {
         },
     },
         tile('Doc',      'var(--ink-600)',  '',        'Старт смены',      fmtPrice(shift.opening_float)),
-        tile('Check',    'var(--ok-600, #16a34a)',  'var(--ok-50, #ecfdf5)',  'Оплачено счетов',  fmtPrice(totals.total), totals.count + ' платеж.'),
+        tile('Check',    'var(--ok-600, #16a34a)',  'var(--ok-50, #ecfdf5)',  'Оплачено счетов',  fmtPrice(totals.total), fmt('{n} платеж.', { n: totals.count })),
         tile('Plus',     'var(--ok-600, #16a34a)',  'var(--ok-50, #ecfdf5)',  'Приход наличных',  fmtPrice(cashIn),
             du.uzs > 0 ? fmt('в т. ч. депозиты без пациента {n}', { n: fmtPrice(du.uzs) }) : null),
         tile('ID',       '#4f46e5',         '#eef2ff', 'Оплата картой',    fmtPrice(totals.card)),
@@ -514,15 +526,19 @@ function moveModal(root, kind) {
     });
     const amtInp = moneyfy(rawInp);
     // FIN_SHIFT_V1 — статьи «Финансов» (category_id) или, пока их нет, прежние тексты.
+    // TILL_NO_DEFAULT_CATEGORY_V1 — статья не выбирается сама: первая по id статья
+    // «Внести» в базе клиники — «Аренда помещения (фотограф)» (прочий доход), у «Изъять» —
+    // расход, и кассир, вписавший только сумму, проводил то, о чём не думал. Первой стоит
+    // «— выберите статью —» (value ''), и отправка без выбора отказывает ниже (byId.has).
     const artSel = h('select');
     let byId = null;   // Map id → имя, когда в списке статьи
     const fillArticles = (list) => {
         clear(artSel);
         if (list) {
             byId = new Map(list.map((c) => [String(c.id), c.name]));
-            if (!list.length) artSel.appendChild(h('option', { value: '' }, 'Нет статей — их включают в «Финансы → Статьи»'));
+            artSel.appendChild(h('option', { value: '' }, list.length ? '— выберите статью —' : 'Нет статей — их включают в «Финансы → Статьи»'));
             for (const c of list) artSel.appendChild(h('option', { value: String(c.id) }, c.name));
-            artSel.value = list.length ? String(list[0].id) : '';
+            artSel.value = '';
         } else {
             byId = null;
             const texts = isIn ? CASH_IN_ARTICLES : CASH_OUT_ARTICLES;
@@ -714,20 +730,23 @@ function paintUnassigned(el, root) {
             h('td', null, m.note || '—'),
             h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
                 h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => attachDepositModal(m, root) }, 'Прикрепить к пациенту')),
+            // EASYMED_REVIEW final-fix F1 — ошиблись в сумме или деньги отдали назад.
+            h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
+                h('button', { class: 'btn btn-sm', type: 'button', onclick: () => cancelDepositModal(m, root) }, 'Отменить')),
         ));
     }
     el.appendChild(h('div', { style: { overflowX: 'auto' } },
         h('table', { class: 'tbl' },
             h('thead', null, h('tr', null,
                 h('th', null, 'Дата'), h('th', { style: { textAlign: 'right' } }, 'Сумма'), h('th', null, 'Валюта'),
-                h('th', null, 'Принял'), h('th', null, 'Примечание'), h('th', null, ''),
+                h('th', null, 'Принял'), h('th', null, 'Примечание'), h('th', null, ''), h('th', null, ''),
             )),
             tbody)));
 }
 
-function attachDepositModal(m, root) {
-    const picker = patientPicker();
-    const head = h('div', { style: { border: '1px solid var(--ink-100)', borderRadius: '12px', padding: '11px 13px', marginBottom: '12px' } },
+// Что за деньги: дата, сумма, кто принял, примечание — шапка окон «Прикрепить» и «Отменить».
+function unassignedHead(m) {
+    return h('div', { style: { border: '1px solid var(--ink-100)', borderRadius: '12px', padding: '11px 13px', marginBottom: '12px' } },
         h('div', { style: { fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', color: 'var(--ink-500)', textTransform: 'uppercase', marginBottom: '6px' } },
             'Депозит без пациента'),
         h('div', { style: { display: 'flex', gap: '10px', alignItems: 'baseline', fontWeight: 800, fontSize: '15px' } },
@@ -735,6 +754,31 @@ function attachDepositModal(m, root) {
         [m.author, m.note].filter(Boolean).length
             ? h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '6px' } }, [m.author, m.note].filter(Boolean).join(' · '))
             : null);
+}
+
+// EASYMED_REVIEW final-fix F1 — «Отменить» депозит без пациента (cash_deposit_cancel):
+// изъятие той же суммы под той же статьёй — не расход; внесение уходит из списка, и
+// прикрепить его уже нельзя. «Изъять» под статьёй расхода записало бы расход, которого
+// не было, а само внесение осталось бы в списке на всю сумму.
+function cancelDepositModal(m, root) {
+    const reasonInp = h('input', { type: 'text', value: '' });
+    modal('Отменить депозит без пациента', 'Wallet',
+        [unassignedHead(m), field('Причина (необязательно)', reasonInp),
+            h('div', { class: 'muted', style: { fontSize: '12px' } },
+                'Деньги выйдут из кассы изъятием под статьёй «Депозит без пациента» — это не расход. Ошиблись в сумме — отмените и внесите заново.')],
+        'Отменить депозит',
+        async () => {
+            const { error } = await supabase.rpc('cash_deposit_cancel', { movement_id: m.id, note: String(reasonInp.value || '').trim() });
+            if (error) { toast(tr(error.message || 'Не удалось выполнить операцию.'), 'fail'); return false; }
+            toast(tr('Депозит без пациента отменён'), 'ok');
+            await paint(root);
+            return true;
+        }, 460);
+}
+
+function attachDepositModal(m, root) {
+    const picker = patientPicker();
+    const head = unassignedHead(m);
     modal('Прикрепить депозит к пациенту', 'Wallet',
         [head, field('Пациент', picker.el, { required: true }),
             h('div', { class: 'muted', style: { fontSize: '12px' } },
@@ -754,7 +798,7 @@ function attachDepositModal(m, root) {
 // ---- X-отчёт / История / печать ------------------------------------------------
 async function loadShiftReport() {
     const { data, error } = await supabase.rpc('shift_report', {});
-    if (error) { toast(error.message || 'Не удалось получить отчёт.', 'fail'); return null; }
+    if (error) { toast(tr(error.message || 'Не удалось получить отчёт.'), 'fail'); return null; }   // CASHIER_I18N_V1
     return data;
 }
 
@@ -794,7 +838,7 @@ function xReportModal() {
                 line('Перевод', fmtPrice(r.totals.transfer)),
                 line('Эквайринг', fmtPrice(r.totals.acquiring)),
                 line('Доллары (в сумах)', fmtPrice(r.totals.usd || 0)),   // USD_PAY_V1
-                line(`Всего оплат (${r.totals.count} платеж.)`, fmtPrice(r.totals.total)),
+                line(fmt('Всего оплат ({n} платеж.)', { n: r.totals.count }), fmtPrice(r.totals.total)),   // CASHIER_I18N_V1
                 // CASH_DEPOSIT_V1 — депозиты без пациента и их прикрепление — своими строками
                 ...depositLines(r).map(([l, v]) => line(l, v)),
                 line('Остаток наличных', fmtPrice(r.expected_drawer), true),
@@ -892,11 +936,13 @@ async function historyModal(root) {
             const isRefund = ev.kind === 'refund';
             const inv = invInfo(p.invoice_id);
             const reason = isRefund && p.notes && p.notes.includes(' — ') ? p.notes.slice(p.notes.indexOf(' — ') + 3) : '';
+            // EASYMED_REVIEW client-i18n-2 — подпись склеена из кусков: h() не находит её
+            // целиком в словаре, поэтому каждый кусок переводится сам.
             const sub = [
-                METHOD_RU[p.method] || p.method,
-                inv ? 'счёт ' + (inv.invoice_number || '#' + inv.id) : 'счёт удалён из списка',
+                tr(METHOD_RU[p.method] || p.method),
+                inv ? fmt('счёт {no}', { no: inv.invoice_number || '#' + inv.id }) : tr('счёт удалён из списка'),
                 inv && inv.patient_name ? inv.patient_name : null,
-                reason ? 'причина: ' + reason : null,
+                reason ? fmt('причина: {r}', { r: reason }) : null,
             ].filter(Boolean).join(' · ');
             rows.push(line(hhmm(d),
                 isRefund ? 'Возврат оплаты' : 'Оплата',
@@ -909,17 +955,17 @@ async function historyModal(root) {
             const inv = ev.inv;
             const cancelled = inv.status === 'void' || inv.status === 'refunded';
             const svc = inv.first_item
-                ? inv.first_item + (inv.items_count > 1 ? ` +${inv.items_count - 1} ещё` : '')
+                ? inv.first_item + (inv.items_count > 1 ? ' ' + fmt('+{n} ещё', { n: inv.items_count - 1 }) : '')
                 : null;
             const debt = Math.max(Number(inv.total_amount || 0) - Number(inv.paid_amount || 0), 0);
             const sub = [
                 inv.patient_name || '—',
                 svc,
-                inv.doctor_name ? 'врач: ' + inv.doctor_name : null,
-                cancelled ? 'отменён' : (debt > 0 ? 'долг ' + fmtPrice(debt) : 'оплачен полностью'),
+                inv.doctor_name ? fmt('врач: {name}', { name: inv.doctor_name }) : null,
+                cancelled ? tr('отменён') : (debt > 0 ? fmt('долг {n}', { n: fmtPrice(debt) }) : tr('оплачен полностью')),
             ].filter(Boolean).join(' · ');
             rows.push(line(hhmm(d),
-                'Счёт ' + (inv.invoice_number || '#' + inv.id) + ' выставлен',
+                fmt('Счёт {no} выставлен', { no: inv.invoice_number || '#' + inv.id }),
                 cancelled ? 'var(--ink-400)' : 'var(--ink-900)',
                 sub,
                 h('span', { class: 'num', style: { fontWeight: 600, color: cancelled ? 'var(--ink-400)' : 'var(--ink-900)', textDecoration: cancelled ? 'line-through' : 'none' } },
@@ -980,7 +1026,7 @@ function printReportDoc(r, withPayments) {
           ${mRows ? `<h3 style="margin:18px 0 6px;font-size:14px">Движения наличных</h3><table style="width:100%;border-collapse:collapse;font-size:12.5px">${mRows}</table>` : ''}`;
     }
     const w = window.open('', '_blank');
-    if (!w) { toast('Разрешите всплывающие окна для печати.', 'fail'); return; }
+    if (!w) { toast(tr('Разрешите всплывающие окна для печати.'), 'fail'); return; }
     w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(shiftNo(r.shift))}</title></head>
       <body style="font-family:-apple-system,'Segoe UI',Roboto,sans-serif;padding:28px">${body}
       <script>window.onload = () => window.print();</script></body></html>`);
@@ -996,27 +1042,31 @@ function closeShiftModal(root, shift, expectedDrawer) {
         clear(diffEl);
         const c = moneyVal(countedInp);
         if (!Number.isFinite(c) || countedInp.value === '') {
-            diffEl.appendChild(h('span', null, 'Ожидается в кассе: ', h('strong', null, fmtPrice(expectedDrawer)), ' сум'));
+            diffEl.appendChild(h('span', null, fmtEls('Ожидается в кассе: {n} сум', { n: h('strong', null, fmtPrice(expectedDrawer)) })));
             return;
         }
         const os = Math.round((c - expectedDrawer) * 100) / 100;
-        diffEl.appendChild(h('span', null, 'Ожидается ', h('strong', null, fmtPrice(expectedDrawer)), ' · ',
+        diffEl.appendChild(h('span', null, fmtEls('Ожидается {n}', { n: h('strong', null, fmtPrice(expectedDrawer)) }), ' · ',
             os === 0 ? h('span', { style: { color: 'var(--ok-700)', fontWeight: 600 } }, 'сходится')
-                     : h('span', { style: { color: os > 0 ? 'var(--primary-700)' : 'var(--crit-600)', fontWeight: 600 } }, (os > 0 ? 'излишек +' : 'недостача ') + fmtPrice(os))));
+                     : h('span', { style: { color: os > 0 ? 'var(--primary-700)' : 'var(--crit-600)', fontWeight: 600 } },
+                         os > 0 ? fmt('излишек +{n}', { n: fmtPrice(os) }) : fmt('недостача {n}', { n: fmtPrice(os) }))));
     };
     countedInp.addEventListener('input', renderDiff);
     renderDiff();
 
-    modal('Закрыть смену · ' + shiftNo(shift), 'Wallet',
+    // EASYMED_REVIEW client-i18n-2 — окно сейчас никто не открывает (смену закрывает сервер,
+    // SHIFT_AUTO_V2), но надписи переведены, как во всей кассе.
+    modal(fmt('Закрыть смену · {no}', { no: shiftNo(shift) }), 'Wallet',
         [field('Пересчитанные наличные в кассе', countedInp, { required: true }), diffEl, field('Примечание', notesInp)],
         'Закрыть смену',
         async () => {
             const c = moneyVal(countedInp);
-            if (!Number.isFinite(c) || c < 0) { toast('Укажите пересчитанную сумму.', 'fail'); return false; }
+            if (!Number.isFinite(c) || c < 0) { toast(tr('Укажите пересчитанную сумму.'), 'fail'); return false; }
             const { data, error } = await supabase.rpc('close_cash_shift', { shift_id: shift.id, counted_amount: c, notes: notesInp.value || '' });
-            if (error) { toast((error.message) || 'Не удалось закрыть смену.', 'fail'); return false; }
+            if (error) { toast(serverText(error.message || 'Не удалось закрыть смену.'), 'fail'); return false; }
             const os = data && data.shift ? data.shift.over_short : 0;
-            toast(os === 0 ? 'Смена закрыта — касса сходится' : ('Смена закрыта — ' + (os > 0 ? 'излишек +' : 'недостача ') + fmtPrice(os)), os === 0 ? 'ok' : 'info');
+            toast(os === 0 ? tr('Смена закрыта — касса сходится')
+                : fmt(os > 0 ? 'Смена закрыта — излишек +{n}' : 'Смена закрыта — недостача {n}', { n: fmtPrice(os) }), os === 0 ? 'ok' : 'info');
             await paint(root);
             return true;
         });
@@ -1038,8 +1088,8 @@ async function paymentsCard(root, summary) {
     const card = h('div', { class: 'card' },
         h('div', { class: 'card-header' },
             h('h3', null, state.day
-                ? 'Счета за ' + dayRu(state.day) + (summary.branch_name ? ' — филиал ' + summary.branch_name : '')
-                : 'Приём оплат — счета ' + (summary.branch_name ? 'филиала ' + summary.branch_name : 'клиники')),
+                ? (summary.branch_name ? fmt('Счета за {d} — филиал {b}', { d: dayRu(state.day), b: summary.branch_name }) : fmt('Счета за {d}', { d: dayRu(state.day) }))
+                : (summary.branch_name ? fmt('Приём оплат — счета филиала {b}', { b: summary.branch_name }) : tr('Приём оплат — счета клиники'))),
             h('div', { class: 'row', style: { gap: '8px' } },
                 // CASHIER_DAY_VIEW_V1 — из истории видно, что это история, и есть
                 // чем вернуться: без этого сотрудник рискует принять оплату,
@@ -1075,7 +1125,7 @@ async function loadInvoices() {
     state.rows = [];
     state.counts = null;
     const { data, error } = await supabase.rpc('cashier_invoices', state.day ? { day: state.day } : {});
-    if (error) { toast('Не удалось загрузить счета: ' + (error.message || error), 'fail'); return; }
+    if (error) { toast(fmt('Не удалось загрузить счета: {e}', { e: errOf(error) }), 'fail'); return; }
     state.rows = (data && data.rows) || [];
     state.counts = (data && data.counts) || null;
     // Признак истории приходит с СЕРВЕРА, а не выводится в браузере: день там
@@ -1158,7 +1208,8 @@ function paintChips(el, onChange) {
             const dep = chip.key === 'deposits' ? depositChipAgg(state.deposits) : null;
             const un = chip.key === 'unassigned' ? unassignedAgg(state.unassigned) : null;
             const agg = dep
-                ? { n: dep.n, sum: dep.sum, note: CHIP_NOTE[dep.kind] + ' · ' + fmtPrice(dep.sum) + ' UZS' }
+                // DEPOSIT_STRINGS_V1 — подпись переводится до склейки с суммой.
+                ? { n: dep.n, sum: dep.sum, note: tr(CHIP_NOTE[dep.kind]) + ' · ' + fmtPrice(dep.sum) + ' UZS' }
                 : un || (c[chip.key] || { n: 0, sum: 0 });
             const active = state.filter === chip.key;
             return h('button', {
@@ -1216,11 +1267,11 @@ function paintDeposits(el, root) {
 
         const cancelBtn = h('button', { class: 'btn btn-sm', type: 'button', style: { color: 'var(--crit-600)' } }, 'Отменить');
         cancelBtn.addEventListener('click', async () => {
-            if (!confirm('Отменить депозит ' + (d.deposit_number || '') + '? Деньги по нему не приняты.')) return;
+            if (!confirm(fmt('Отменить депозит {no}? Деньги по нему не приняты.', { no: d.deposit_number || '' }))) return;
             cancelBtn.disabled = true;
             const { error } = await supabase.rpc('cancel_deposit', { deposit_id: d.id });
-            if (error) { toast('Не удалось отменить: ' + (error.message || error), 'fail'); cancelBtn.disabled = false; return; }
-            toast('Депозит отменён.', 'info');
+            if (error) { toast(fmt('Не удалось отменить: {e}', { e: errOf(error) }), 'fail'); cancelBtn.disabled = false; return; }
+            toast(tr('Депозит отменён.'), 'info');
             paint(root);
         });
         // DEPOSIT_REFUND_V1 — принятый депозит возвращается тем же способом,
@@ -1229,15 +1280,14 @@ function paintDeposits(el, root) {
         const refundBtn = h('button', { class: 'btn btn-sm', type: 'button', style: { color: 'var(--crit-600)' } }, 'Возврат');
         refundBtn.addEventListener('click', async () => {
             const max = Number(d.amount || 0);
-            const raw = prompt('Вернуть по депозиту ' + (d.deposit_number || '') + '\n'
-                + 'Принято: ' + fmtPrice(max) + ' сум. Сколько вернуть?', String(max));
+            const raw = prompt(fmt('Вернуть по депозиту {no}\nПринято: {n} сум. Сколько вернуть?', { no: d.deposit_number || '', n: fmtPrice(max) }), String(max));
             if (raw === null) return;
             const amount = Math.round(Number(String(raw).replace(/\D+/g, '')) || 0);
-            if (!(amount > 0)) { toast('Введите сумму возврата.', 'fail'); return; }
+            if (!(amount > 0)) { toast(tr('Введите сумму возврата.'), 'fail'); return; }
             refundBtn.disabled = true;
             const { error } = await supabase.rpc('refund_deposit', { deposit_id: d.id, amount });
-            if (error) { toast(error.message || 'Не удалось вернуть.', 'fail'); refundBtn.disabled = false; return; }
-            toast('Возврат оформлен: ' + fmtPrice(amount) + ' сум', 'ok');
+            if (error) { toast(serverText(error.message || 'Не удалось вернуть.'), 'fail'); refundBtn.disabled = false; return; }
+            toast(fmt('Возврат оформлен: {n} сум', { n: fmtPrice(amount) }), 'ok');
             paint(root);
         });
 
@@ -1254,7 +1304,7 @@ function paintDeposits(el, root) {
             h('td', { class: 'cell-strong' }, d.deposit_number || ('#' + d.id)),
             h('td', null, d.patient_name || '—'),
             h('td', { class: 'muted' }, d.patient_mrn || '—'),
-            h('td', { class: 'num', style: { fontWeight: 700 } }, fmtPrice(d.amount) + ' сум'),
+            h('td', { class: 'num', style: { fontWeight: 700 } }, fmt('{n} сум', { n: fmtPrice(d.amount) })),
             // Колонка «Способ» у ждущего депозита теперь не мёртвое «—», а сам
             // выбор: кассир отмечает, чем заплатили, в той же строке.
             // У ждущего депозита способа ещё НЕТ — его называет кассир в окне
@@ -1327,7 +1377,7 @@ function paintTable(el, root) {
     const rows = filteredRows();
     if (!rows.length) {
         el.appendChild(h('div', { class: 'empty' }, state.day
-            ? 'За ' + dayRu(state.day) + ' счетов нет.'
+            ? fmt('За {d} счетов нет.', { d: dayRu(state.day) })
             : 'Нет счетов по выбранному фильтру.'));
         return;
     }
@@ -1366,7 +1416,7 @@ function invoiceRow(inv, root) {
         ? Math.round(inv.discount_amount / inv.subtotal * 10000) / 100 : 0;
 
     const svcText = (inv.first_item || '—')
-        + (inv.items_count > 1 ? ` +${inv.items_count - 1} more` : '')
+        + (inv.items_count > 1 ? ' ' + fmt('+{n} ещё', { n: inv.items_count - 1 }) : '')   // CASHIER_I18N_V1 — было английское «more»
         + (discountPct > 0 ? ` (скидка ${discountPct}%)` : '');
     const methods = inv.methods ? inv.methods.split(',').map(m => METHOD_RU[m] || m).join(', ') : '—';
 
@@ -1446,10 +1496,10 @@ function invoiceRow(inv, root) {
     const deleteBtn = deletable
         ? iconBtn('Удалить отменённый счёт', 'Trash', async () => {
             const label = (inv.invoice_number || ('#' + inv.id)) + ' · ' + (inv.patient_name || '');
-            if (!confirm('Удалить отменённый счёт ' + label + ' безвозвратно?\n\nУслуги пациента останутся, удаляется только сам документ.')) return;
+            if (!confirm(fmt('Удалить отменённый счёт {label} безвозвратно?\n\nУслуги пациента останутся, удаляется только сам документ.', { label }))) return;
             const { error } = await supabase.rpc('delete_invoice', { invoice_id: inv.id });
-            if (error) { toast(error.message || 'Не удалось удалить счёт.', 'fail'); return; }
-            toast('Счёт удалён.', 'ok');
+            if (error) { toast(serverText(error.message || 'Не удалось удалить счёт.'), 'fail'); return; }
+            toast(tr('Счёт удалён.'), 'ok');
             await paint(root);
         }, 'var(--crit-600, #dc2626)', 'var(--crit-200, #fecaca)')
         : null;
@@ -1568,24 +1618,20 @@ function payModal(root, inv, balance) {
     // Пустой счёт сервер удаляет целиком (remove_unpaid_service), поэтому
     // открывать заново будет нечего — список это покажет сам.
     const removeLine = async (item, vs, lineCount) => {
-        const name = item.description || (item.services && item.services.name) || 'услугу';
+        const name = item.description || (item.services && item.services.name) || tr('услугу');
         const last = lineCount <= 1;
         const msg = last
-            ? `Убрать «${name}»?
-
-Это последняя услуга в счёте — счёт будет удалён целиком.`
-            : `Убрать «${name}» из счёта?
-
-Услуга вернётся к пациенту неоплаченной, сумма счёта уменьшится.`;
+            ? fmt('Убрать «{name}»?\n\nЭто последняя услуга в счёте — счёт будет удалён целиком.', { name })
+            : fmt('Убрать «{name}» из счёта?\n\nУслуга вернётся к пациенту неоплаченной, сумма счёта уменьшится.', { name });
         if (!window.confirm(msg)) return;
         try {
             const { error } = await supabase.rpc('remove_unpaid_service', { visit_service_id: vs.id });
-            if (error) throw new Error(error.message || 'Не удалось убрать услугу');
-            toast(last ? 'Счёт удалён — услуг в нём не осталось.' : `«${name}» убрана из счёта.`, 'ok');
+            if (error) throw new Error(error.message || 'Не удалось убрать услугу.');
+            toast(last ? tr('Счёт удалён — услуг в нём не осталось.') : fmt('«{name}» убрана из счёта.', { name }), 'ok');
             document.querySelectorAll('.modal').forEach((m) => m.remove());
             await paint(root);
         } catch (e) {
-            toast((e && e.message) || 'Не удалось убрать услугу.', 'fail');
+            toast(serverText((e && e.message) || 'Не удалось убрать услугу.'), 'fail');
         }
     };
 
@@ -2132,7 +2178,7 @@ function payModal(root, inv, balance) {
         const m = (error && error.message) || '';
         // Сервер просит выбор, а окно лишнего не показывало: счёт изменился под ним.
         if (usdPart && /Доллары дают больше остатка/.test(m) && !plan.needLeftover) return tr('Счёт изменился — откройте окно оплаты заново.');
-        return m || fallback;
+        return m ? serverText(m) : fallback;   // EASYMED_REVIEW client-i18n-2 — отказ сервера на языке экрана
     };
 
     const submitPay = async () => {
@@ -2174,7 +2220,8 @@ function payModal(root, inv, balance) {
         const out = usdOutcome(res, plan, usdPart);
         if (out) outcomeToast(plan, out); else toast(tr('Оплата принята'), 'ok');
         const main = parts.slice().sort((a, b) => b.amount - a.amount)[0];
-        printFiscalCheck(inv, sum, main.method, out ? usdPayNote(out, usdPart, others) : '');   // CASH_CHECK_PRINT_V1 — чек + номера очереди (не блокирует)
+        // RECEIPT_PAID_DEBT_V1 — на чек уходит принятое по счёту всего: прежние оплаты + эта.
+        printFiscalCheck(inv, (Number(inv.paid_amount) || 0) + sum, main.method, out ? usdPayNote(out, usdPart, others) : '');   // CASH_CHECK_PRINT_V1 — чек + номера очереди (не блокирует)
         await paint(root);
         return true;
     };
@@ -2208,14 +2255,14 @@ function payModal(root, inv, balance) {
                 res = r.data;
             }
             const { error: dErr } = await supabase.rpc('mark_invoice_debt', { invoice_id: inv.id });
-            if (dErr) throw new Error(dErr.message || 'Не удалось оформить долг');
+            if (dErr) throw new Error(dErr.message || 'Не удалось оформить долг.');
             toast(tr(parts.length ? 'Счёт оставлен как долг (частичная оплата записана) — услуги переданы в работу.' : 'Счёт оставлен как долг — услуги переданы в работу.'), 'ok');
             const out = usdOutcome(res, plan, usdPart);
-            if (sum > 0) printFiscalCheck(inv, sum, parts[0].method, out ? usdPayNote(out, usdPart, otherParts(parts)) : '');
+            if (sum > 0) printFiscalCheck(inv, (Number(inv.paid_amount) || 0) + sum, parts[0].method, out ? usdPayNote(out, usdPart, otherParts(parts)) : '');   // RECEIPT_PAID_DEBT_V1
             close();
             await paint(root);
         } catch (err) {
-            toast((err && err.message) || 'Не удалось оформить долг.', 'fail');
+            toast(serverText((err && err.message) || 'Не удалось оформить долг.'), 'fail');
             btn.disabled = false;
         } finally { busy = false; }
     };
@@ -2263,16 +2310,17 @@ function usdPayNote(usd, part, others = []) {
 }
 
 function voidModal(root, inv) {
-    modal('Отменить счёт · ' + (inv.invoice_number || ('#' + inv.id)), 'X',
+    modal(fmt('Отменить счёт · {no}', { no: inv.invoice_number || ('#' + inv.id) }), 'X',
         [h('div', { style: { fontSize: '13px', lineHeight: 1.55 } },
-            'Счёт пациента ', h('strong', null, inv.patient_name || '—'), ' на ',
-            h('strong', null, fmtPrice(inv.total_amount)), ' сум будет отменён. ',
+            fmtEls('Счёт пациента {name} на {n} сум будет отменён.', {
+                name: h('strong', null, inv.patient_name || '—'), n: h('strong', null, fmtPrice(inv.total_amount)),
+            }), ' ',
             h('span', { class: 'muted' }, 'Неначатые услуги счёта снова станут доступны для выставления.'))],
         'Отменить счёт',
         async () => {
             const { error } = await supabase.rpc('void_invoice', { invoice_id: inv.id });
-            if (error) { toast((error.message) || 'Не удалось отменить счёт.', 'fail'); return false; }
-            toast('Счёт отменён', 'ok');
+            if (error) { toast(serverText(error.message || 'Не удалось отменить счёт.'), 'fail'); return false; }
+            toast(tr('Счёт отменён.'), 'ok');
             await paint(root);
             return true;
         });
@@ -2293,7 +2341,7 @@ async function openInvoiceRefund(inv, root) {
         h('span', { class: 'muted num', style: { flex: '0 0 110px' } }, fmtRuShort(p.paid_at)),
         h('span', { style: { flex: 1 } },
             h('strong', null, p.amount < 0 ? 'Возврат' : 'Оплата'),
-            h('span', { class: 'muted' }, ' · ' + (METHOD_RU[p.method] || p.method))),
+            h('span', { class: 'muted' }, ' · ' + tr(METHOD_RU[p.method] || p.method))),
         h('span', { class: 'num', style: { fontWeight: 700, color: p.amount < 0 ? 'var(--crit-600)' : 'var(--ok-700)' } },
             (p.amount < 0 ? '−' : '+') + fmtPrice(Math.abs(p.amount))),
         p.amount > 0 ? h('button', {
@@ -2303,7 +2351,7 @@ async function openInvoiceRefund(inv, root) {
         }, 'Возврат') : h('span', { style: { width: '72px' } }),
     ));
 
-    modal('Платежи · ' + info.invoice_number + (info.patient_name ? ' · ' + info.patient_name : ''), 'Receipt',
+    modal(fmt('Платежи · {no}', { no: info.invoice_number }) + (info.patient_name ? ' · ' + info.patient_name : ''), 'Receipt',
         [rows.length
             ? h('div', { style: { maxHeight: '50vh', overflow: 'auto' } }, ...rows)
             : h('div', { class: 'empty' }, 'По счёту нет платежей.')],
@@ -2315,12 +2363,12 @@ async function openInvoiceRefund(inv, root) {
 function openRefundConfirm(p, info, root) {
     const amtInp = moneyfy(h('input', { type: 'number', min: '1', max: String(p.amount), step: '1', value: String(p.amount) }));
     const reasonInp = h('input', { type: 'text', placeholder: 'Причина (необязательно)' });
-    modal('Возврат оплаты' + (info && info.invoice_number ? ' · ' + info.invoice_number : ''), 'Repeat',
+    modal(tr('Возврат оплаты') + (info && info.invoice_number ? ' · ' + info.invoice_number : ''), 'Repeat',
         [
             h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '8px', lineHeight: 1.5 } },
-                'Платёж от ' + fmtRuLong(p.paid_at) + ' · ' + (METHOD_RU[p.method] || p.method)
+                fmt('Платёж от {d} · {m}', { d: fmtRuLong(p.paid_at), m: tr(METHOD_RU[p.method] || p.method) })
                 + (info && info.patient_name ? ' · ' + info.patient_name : '')
-                + ' — ' + fmtPrice(p.amount) + ' сум'),
+                + ' — ' + fmt('{n} сум', { n: fmtPrice(p.amount) })),
             field('Сумма возврата', amtInp, { required: true }),
             field('Причина', reasonInp),
             h('div', { class: 'muted', style: { fontSize: '11.5px' } },
@@ -2329,10 +2377,10 @@ function openRefundConfirm(p, info, root) {
         'Оформить возврат',
         async () => {
             const v = moneyVal(amtInp);
-            if (!Number.isFinite(v) || v <= 0) { toast('Укажите сумму возврата.', 'fail'); return false; }
+            if (!Number.isFinite(v) || v <= 0) { toast(tr('Укажите сумму возврата.'), 'fail'); return false; }
             const { error } = await supabase.rpc('refund_payment', { payment_id: p.id, amount: v, reason: reasonInp.value || '' });
-            if (error) { toast(error.message || 'Не удалось оформить возврат.', 'fail'); return false; }
-            toast('Возврат оформлен', 'ok');
+            if (error) { toast(serverText(error.message || 'Не удалось оформить возврат.'), 'fail'); return false; }
+            toast(tr('Возврат оформлен'), 'ok');
             document.querySelectorAll('.modal').forEach(m => m.remove());   // close the stacked dialogs
             await paint(root);
             return true;
@@ -2341,7 +2389,7 @@ function openRefundConfirm(p, info, root) {
 
 async function exportInvoicesXlsx() {
     const rows = filteredRows();
-    if (!rows.length) { toast('Нет счетов для выгрузки.', 'fail'); return; }
+    if (!rows.length) { toast(tr('Нет счетов для выгрузки.'), 'fail'); return; }
     try {
         const XLSX = await import('../../vendor/xlsx-0.20.3.mjs');
         const columns = ['№ счёта', 'Пациент', 'МРН', 'Телефон', 'Услуга', 'Врач', 'Создан', 'Сумма', 'Оплачено', 'Долг', 'Оплата', 'Статус'];
@@ -2358,10 +2406,10 @@ async function exportInvoicesXlsx() {
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Invoices');
         XLSX.writeFile(wb, `cashier_${state.day || ymdLocal(new Date())}.xlsx`);
-        toast('Файл скачан', 'ok');
+        toast(tr('Файл скачан'), 'ok');
     } catch (e) {
         console.error('[cashier] xlsx:', e);
-        toast('Не удалось сформировать файл.', 'fail');
+        toast(tr('Не удалось сформировать файл.'), 'fail');
     }
 }
 
@@ -2470,9 +2518,10 @@ function modal(title, icon, bodyEls, submitLabel, onSubmit, width = 460, extraFo
     submitBtn.addEventListener('click', async () => {
         submitBtn.disabled = true;
         const prev = submitBtn.textContent;
-        submitBtn.textContent = 'Working…';
+        // EASYMED_REVIEW client-i18n-2 — было «Working…» / «Failed.» на любом языке, и в русском экране тоже.
+        submitBtn.textContent = tr('Выполняется…');
         let ok = false;
-        try { ok = await onSubmit(); } catch (e) { toast((e && e.message) || 'Failed.', 'fail'); }
+        try { ok = await onSubmit(); } catch (e) { toast(serverText((e && e.message) || 'Не удалось.'), 'fail'); }
         if (ok) { close(); return; }
         submitBtn.disabled = false;
         submitBtn.textContent = prev;
@@ -2503,7 +2552,7 @@ function modal(title, icon, bodyEls, submitLabel, onSubmit, width = 460, extraFo
 // завышал ожидаемый остаток в ящике до самого закрытия смены.
 function openAcceptDepositModal(d, root) {
     let method = 'cash';   // предвыбор, но отправляется только явно нажатое
-    const money = (n) => h('span', { class: 'num', style: { whiteSpace: 'nowrap' } }, fmtPrice(n) + ' сум');
+    const money = (n) => h('span', { class: 'num', style: { whiteSpace: 'nowrap' } }, fmt('{n} сум', { n: fmtPrice(n) }));
 
     const styleBtn = (el, active) => {
         el.style.border = active ? '2px solid var(--primary-500)' : '1px solid var(--ink-200)';
@@ -2538,13 +2587,13 @@ function openAcceptDepositModal(d, root) {
     const hint = h('div', { class: 'muted', style: { fontSize: '12px' } },
         'Наличные попадут в ящик смены, карта и эквайринг — нет.');
 
-    modal('Приём депозита · ' + (d.deposit_number || ('#' + d.id)), 'Wallet',
+    modal(fmt('Приём депозита · {no}', { no: d.deposit_number || ('#' + d.id) }), 'Wallet',
         [head, h('div', { style: { fontSize: '12.5px', fontWeight: 700, color: 'var(--ink-700)' } }, 'Чем платит пациент'), btnRow, hint],
         'Принять оплату',
         async () => {
             const { error } = await supabase.rpc('accept_deposit', { deposit_id: d.id, method });
-            if (error) { toast('Не удалось принять: ' + (error.message || error), 'fail'); return false; }
-            toast('Депозит принят · ' + (METHOD_RU[method] || method), 'ok');
+            if (error) { toast(fmt('Не удалось принять: {e}', { e: errOf(error) }), 'fail'); return false; }
+            toast(fmt('Депозит принят · {m}', { m: tr(METHOD_RU[method] || method) }), 'ok');
             paint(root);   // ящик и итоги смены изменились — перерисовываем экран целиком
             return true;
         }, 430);
@@ -2565,3 +2614,4 @@ export const __test_xReportModal = xReportModal;
 export const __test_printReportDoc = printReportDoc;
 export const __test_reprintCheck = (inv) => reprintCheck(inv);
 export const __test_paintUnassigned = paintUnassigned;   // CASH_DEPOSIT_V1
+export const __test_invoiceRow = invoiceRow;   // CASHIER_I18N_V1

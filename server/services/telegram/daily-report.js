@@ -33,17 +33,23 @@ const round0 = (n) => Math.round(Number(n) || 0);
 // показывать разрез, который не сходится с суммой дня. Подпись в скобках, а не
 // в тире: строка печатается как «имя — сумма», и «— без отделения — — 4 150 000»
 // читается как опечатка.
+//
+// EASYMED_REVIEW telegram-3 — вес строки берётся от subtotal, а не от
+// total_amount: строки счёта хранят цену ДО скидки (billing.js: subtotal =
+// Σ строк, total = subtotal − скидка). При делении на total_amount счёт со
+// скидкой раздавал строкам больше, чем было оплачено, и разрезы обгоняли
+// «Принято за день». Тот же делитель, что в reports.js (ITEM_DISCOUNT_SQL).
 function revenueBy(db, d, dict, fk, noneLabel) {
   return db.prepare(`
     SELECT COALESCE(k.name, '(${noneLabel})') AS name,
-           COALESCE(SUM(p.amount * ii.total / i.total_amount), 0) AS total
+           COALESCE(SUM(p.amount * ii.total / i.subtotal), 0) AS total
       FROM payments p
       JOIN invoices i ON i.id = p.invoice_id
       JOIN invoice_items ii ON ii.invoice_id = i.id
       LEFT JOIN services s ON s.id = ii.service_id
       LEFT JOIN ${dict} k ON k.id = ${fk}
      WHERE ${INFLOW_SQL.replace('method', 'p.method')} AND ${inLocalRange('p.paid_at')}
-       AND i.total_amount > 0
+       AND i.subtotal > 0
      GROUP BY k.id, k.name
      ORDER BY total DESC`).all(d, d).map((r) => ({ name: r.name, total: round0(r.total) }));
 }

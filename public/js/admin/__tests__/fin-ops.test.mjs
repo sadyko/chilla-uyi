@@ -591,3 +591,32 @@ test('«Операции»: ответ без списка — сообщени�
     await renderFinOps(root);
     assert.equal(flat(textOf(root)), 'Не удалось загрузить операции.');
 });
+
+// EASYMED_REVIEW client-i18n-4 — отказ со значением внутри («Нет курса доллара на ДД.ММ.ГГГГ»,
+// «Статья «…» уже есть.») показывается на языке экрана: точного ключа у него нет, есть шаблон.
+test('отказ сервера со значением внутри — на языке экрана (en, uz)', async () => {
+    window.dispatchEvent ??= () => {};
+    const { setLang } = await import('../i18n.js');
+    try {
+        setLang('en');
+        const root = await opsTab();
+        const m = await openForm(root, 'expense');
+        byAttr(m, 'data-field', 'amount').value = '1000';
+        byAttr(m, 'data-field', 'category').value = '21';
+        replies.fin_entry_create = { refuse: 'Нет курса доллара на 24.12.2026 — впишите его на вкладке «Курс доллара».' };
+        fire(byAttr(m, 'data-act', 'save'), 'click'); await tick(); await tick();
+        assert.equal(lastToast()._text, 'There is no dollar rate for 24.12.2026 — enter it on the «Dollar rate» tab.');
+        closeModals();
+        setLang('uz');
+        reset();
+        const cats = mkEl('div');
+        await renderFinCategories(cats);
+        fire(byAttr(cats, 'data-act', 'cat-new'), 'click');
+        const w = modal();
+        byAttr(w, 'data-field', 'name').value = 'Инкассация';
+        byAttr(w, 'data-field', 'line').value = 'admin';
+        replies.fin_category_save = { refuse: 'Статья «Инкассация» уже есть.' };
+        fire(byAttr(w, 'data-act', 'save'), 'click'); await tick(); await tick();
+        assert.equal(lastToast()._text, '«Inkassatsiya» moddasi allaqachon bor.');
+    } finally { setLang('ru'); closeModals(); }
+});

@@ -4,9 +4,10 @@
 //
 // ЭКРАНИРОВАНИЕ: page() вставляет body КАК ЕСТЬ (см. заголовок layout.js) —
 // каждое значение из БД здесь обязано пройти через esc().
-import { page, esc } from './layout.js';
+import { page, esc, requestErrorAttrs } from './layout.js';
 import { t, pickContent } from '../i18n.js';
 import { getSettings, publishedServices, publishedDoctors } from '../content.js';
+import { today as clinicToday } from '../../services/domain/day.js';
 
 const TIME_KEYS = ['morning', 'afternoon', 'evening'];
 
@@ -32,7 +33,10 @@ export function renderAppointment(db, lang, query) {
   const clinicName = settings.clinic_name || 'EasyMed Light';
   const path = `/${lang}/appointment`;
   const ts = Date.now();
-  const today = new Date().toISOString().slice(0, 10);
+  // EASYMED_REVIEW public-site-7 — день клиники, а не UTC: по toISOString() с
+  // 00:00 до 04:59 по Ташкенту поле даты предлагало вчера. Та же граница, что
+  // у проверки прошлой даты на сервере (requests.js).
+  const today = clinicToday(db);
 
   const svcSlug = String(q.service || '');
   const docSlug = String(q.doctor || '');
@@ -72,7 +76,7 @@ export function renderAppointment(db, lang, query) {
 <form class="appt-form js-request-form" action="/api/requests" method="post"
   data-success-title="${esc(t(lang, 'form.sent_title'))}"
   data-success-text="${esc(t(lang, 'form.sent_text'))}"
-  data-error-text="${esc(t(lang, 'form.error'))}">
+ ${requestErrorAttrs(lang)}>
 ${hiddenFields(lang, path, 'appointment', ts)}
 <div class="form-field">
 <label class="form-field__label" for="appt-service">${esc(t(lang, 'form.service'))}</label>
@@ -142,5 +146,44 @@ export function renderThanks(db, lang) {
     body,
     noindex: true,
     pageType: 'appointment',
+  });
+}
+
+// EASYMED_REVIEW public-site-1 — заявка из формы без JS не прошла проверку.
+//
+// Такая форма шлёт обычный POST, и ответом на ошибку раньше был голый
+// английский JSON без шапки сайта: выход оставался один — кнопка «Назад».
+// Здесь страница сайта того же вида, что «Спасибо»: какое поле не так —
+// словами словаря на языке формы, и ссылка обратно на форму. field приходит
+// из ошибки requests.js ('name' | 'phone'); любая другая причина — общий
+// form.error. backPath app.js уже проверил: это путь этого же сайта.
+const FIELD_ERRORS = {
+  name: ['form.name', 'form.required'],
+  phone: ['form.phone', 'form.phone_invalid'],
+};
+
+export function renderRequestError(db, lang, field, backPath) {
+  const settings = getSettings(db);
+  const clinicName = settings.clinic_name || 'EasyMed Light';
+  const pair = Object.hasOwn(FIELD_ERRORS, field) ? FIELD_ERRORS[field] : null;
+  const title = t(lang, pair ? pair[0] : 'form.error');
+  const text = pair ? t(lang, pair[1]) : '';
+
+  const body = `<section class="section appt-thanks">
+<div class="container appt-thanks__inner">
+<h1>${esc(title)}</h1>
+${text ? `<p>${esc(text)}</p>` : ''}
+<div class="appt-thanks__actions">
+<a class="btn btn-primary btn-lg" href="${esc(backPath)}">${esc(t(lang, 'form.back'))}</a>
+</div>
+</div>
+</section>`;
+
+  return page({
+    db, lang, path: backPath,
+    title: `${title} — ${clinicName}`,
+    description: text || title,
+    body,
+    noindex: true,
   });
 }

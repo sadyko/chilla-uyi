@@ -9,7 +9,7 @@
 import { page, esc } from './layout.js';
 import { t, pickContent } from '../i18n.js';
 import { getSettings, publishedServices, serviceBySlug, publishedDepartments } from '../content.js';
-import { money } from './helpers.js';
+import { priceFrom } from './helpers.js';
 import { absUrl } from '../seo.js';
 
 // WEBSITE_SERVICES_LIST_V1 — в общем списке услуга идёт СТРОКОЙ.
@@ -39,7 +39,10 @@ export function serviceRow(lang, s) {
   // дефолтным тридцати минутам — это слот расписания, а не обещание
   // пациенту. Повторённый семьсот раз один и тот же «30 мин» ничего не
   // различает и только шумит. На странице самой услуги она осталась.
-  const price = money(s.price, lang);
+  // EASYMED_REVIEW public-site-5 — «от» ставит priceFrom(), как на главной:
+  // по-узбекски это послелог после суммы («50 000 soʻmdan boshlab»), а ручная
+  // склейка t('price.from') + ' ' + money() ставила его впереди.
+  const price = priceFrom(s.price, lang);
   const slug = esc(encodeURIComponent(s.slug));
   // Строка больше не ссылка целиком: внутри <a> нельзя вложить вторую
   // ссылку — браузер разорвёт такую вёрстку и кнопка окажется СНАРУЖИ строки.
@@ -54,7 +57,7 @@ export function serviceRow(lang, s) {
 <span class="svc-row__name">${esc(c.name)}</span>
 ${c.short_desc ? `<span class="svc-row__desc">${esc(c.short_desc)}</span>` : ''}
 </a>
-${price ? `<span class="svc-row__price">${esc(t(lang, 'price.from'))} ${esc(price)}</span>` : ''}
+${price ? `<span class="svc-row__price">${esc(price)}</span>` : ''}
 <a class="btn btn-primary svc-row__cta" href="/${lang}/appointment?service=${slug}"
   data-qr-open data-service="${slug}" data-subject="${esc(c.name)}" aria-label="${
   esc(t(lang, 'cta.request'))} — ${esc(c.name)}">${esc(t(lang, 'cta.request'))}</a>
@@ -194,10 +197,10 @@ export function renderService(db, lang, slug) {
   const clinicName = settings.clinic_name || 'EasyMed Light';
   const baseUrl = typeof settings.seo?.base_url === 'string' ? settings.seo.base_url.trim() : '';
 
-  const price = money(s.price, lang);
+  const price = priceFrom(s.price, lang);   // EASYMED_REVIEW public-site-5 — как в serviceRow
   const minutes = Number(s.duration_minutes);
   const badges = [
-    price ? `<span class="badge">${esc(t(lang, 'price.from'))} ${esc(price)}</span>` : '',
+    price ? `<span class="badge">${esc(price)}</span>` : '',
     Number.isFinite(minutes) && minutes > 0
       ? `<span class="badge badge--outline">${minutes} ${esc(t(lang, 'minutes'))}</span>` : '',
   ].filter(Boolean).join('');

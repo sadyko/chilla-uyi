@@ -169,9 +169,47 @@ export function splitDiscount(items, discount) {
     return shares;
 }
 
+// RECEIPT_PAID_DEBT_V1 — сколько из принятых по счёту денег приходится на каждый чек.
+//
+// totals — суммы чеков (талонов) после скидки, paid — сколько по счёту принято всего.
+// Счёт закрыт (принято не меньше суммы чеков) — null: каждый чек печатается как раньше,
+// «оплачено = к оплате». Иначе принятое делится между чеками пропорционально их сумме —
+// как скидка (splitDiscount), — целыми сумами по наибольшему остатку: доля никогда не
+// больше своего чека, а сумма долей ровно равна принятому, так что «Остаток долга» на
+// чеках в сумме — ровно долг по счёту. Которая часть денег за какую услугу, в данных нет;
+// пропорция — то же правило, по которому чеки уже делят скидку.
+export function paidByTicket(totals, paid) {
+    const T = (Array.isArray(totals) ? totals : []).map((t) => Math.max(0, Math.round(Number(t) || 0)));
+    const sum = T.reduce((a, b) => a + b, 0);
+    const p = Math.max(0, Math.round(Number(paid) || 0));
+    if (!T.length || p >= sum) return null;
+    const exact = T.map((t) => p * t / sum);
+    const share = exact.map((x) => Math.floor(x));
+    let rest = p - share.reduce((a, b) => a + b, 0);
+    const order = exact.map((x, i) => [x - share[i], i]).sort((a, b) => (b[0] - a[0]) || (a[1] - b[1]));
+    for (const [, i] of order) {
+        if (rest <= 0) break;
+        if (share[i] < T[i]) { share[i] += 1; rest -= 1; }
+    }
+    return share;
+}
+
+// RECEIPT_PAID_DEBT_V1 — разложить принятое по готовым чекам (у каждого total). Долг ли
+// это, решает СЧЁТ (inv.total_amount − принятое), а не сумма чеков: закрыт счёт — чеки
+// прежние. Возврат депозита (счёт 'refunded') долгом не бывает: такие чеки тоже прежние.
+export function applyPaidByTicket(perTicket, paid, inv) {
+    const i = inv || {};
+    if (String(i.status || '') === 'refunded') return perTicket;
+    const total = Number(i.total_amount);
+    if (Number.isFinite(total) && Math.round(Number(paid) || 0) >= Math.round(total)) return perTicket;
+    const shares = paidByTicket(perTicket.map((t) => t.total), paid);
+    if (shares) perTicket.forEach((t, k) => { t.paid = shares[k]; });
+    return perTicket;
+}
+
 export async function printInvoiceCheck({ supabase, printableSheet, invoiceId, cashierName = '' }) {
     const { data: inv, error } = await supabase.from('invoices')
-        .select('id, invoice_number, subtotal, discount_amount, total_amount, paid_amount, patient_id, created_at')
+        .select('id, invoice_number, subtotal, discount_amount, total_amount, paid_amount, status, patient_id, created_at')
         .eq('id', invoiceId).single();
     if (error || !inv) return { ok: false, reason: 'Счёт не найден.' };
 
@@ -237,6 +275,8 @@ export async function printInvoiceCheck({ supabase, printableSheet, invoiceId, c
             queue: g.ticket ? [{ service: '', label: g.ticket.label, number: g.ticket.number, key: g.ticket.key }] : [],
         };
     });
+    // RECEIPT_PAID_DEBT_V1 — счёт в долг или оплачен частично: на чеках принятое, не сумма.
+    applyPaidByTicket(perTicket, inv.paid_amount, inv);
     // USD_PAY_V1 — как при первой печати: строка про доллары — на первом чеке, один раз.
     const usdNote = usdPaymentsNote(pays, METHOD_RU);
     if (usdNote && perTicket.length) perTicket[0].payMethod = usdNote;

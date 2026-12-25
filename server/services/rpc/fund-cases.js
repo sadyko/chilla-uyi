@@ -122,10 +122,14 @@ export function fundCaseReuseDoc(db, args, user) {
   const a = args || {};
   const c = loadCase(db, a.case_id);
   if (!posInt(a.from_document_id)) throw new RpcError('from_document_id must be a positive integer.', 400);
+  // EASYMED_REVIEW clinical-documents-funds-8 — только ТЕКУЩИЙ документ ЖИВОГО случая:
+  // fundCaseGet предлагает именно такие, но окно, открытое до «Удалить»/«Заменить»
+  // в соседнем случае или до удаления заявки, прислало бы id убранного файла —
+  // и чужой паспорт вернулся бы через «Взять из прошлого случая».
   const src = db.prepare(`
     SELECT d.*, fc.patient_id FROM fund_case_documents d JOIN fund_cases fc ON fc.id = d.case_id
-     WHERE d.id = ?`).get(a.from_document_id);
-  if (!src) throw new RpcError('document not found.', 404);
+     WHERE d.id = ? AND d.replaced_at IS NULL AND d.removed_at IS NULL AND fc.deleted_at IS NULL`).get(a.from_document_id);
+  if (!src) throw new RpcError('Документ больше не приложен к прошлому случаю: его заменили или удалили. Обновите окно случая.', 404);
   if (src.patient_id !== c.patient_id) throw new RpcError('document must belong to the same patient.', 400);
   if (src.case_id === c.id) throw new RpcError('document already belongs to this case.', 400);
   if (!requiredDocs(c.fund).includes(src.doc_key)) {
@@ -354,12 +358,15 @@ export function fundCaseGet(db, args, user) {
      WHERE e.case_id = ? ORDER BY e.id DESC LIMIT 100`).all(c.id);
   // Кандидаты на перенос: текущие документы других случаев этого пациента по
   // слотам, которые здесь нужны и ещё пусты. Самый свежий на каждый слот.
+  // Удалённые заявки (EASYMED_REVIEW clinical-documents-funds-8) не в счёт: «записи не
+  // должно было быть», и её файлы не предлагаются, пока администратор её не вернёт.
   const reusable = [];
   const seen = new Set();
   for (const r of db.prepare(`
       SELECT d.id, d.doc_key, d.file_name, d.created_at, d.case_id
         FROM fund_case_documents d JOIN fund_cases fc ON fc.id = d.case_id
-       WHERE fc.patient_id = ? AND fc.id <> ? AND d.replaced_at IS NULL AND d.removed_at IS NULL
+       WHERE fc.patient_id = ? AND fc.id <> ? AND fc.deleted_at IS NULL
+         AND d.replaced_at IS NULL AND d.removed_at IS NULL
        ORDER BY d.id DESC`).all(c.patient_id, c.id)) {
     if (seen.has(r.doc_key) || have.has(r.doc_key) || !requiredDocs(c.fund).includes(r.doc_key)) continue;
     seen.add(r.doc_key);

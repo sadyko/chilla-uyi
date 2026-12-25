@@ -118,10 +118,13 @@ test('referrals: grouped by source with reward % from referral_rewards', () => {
   assert.equal(source, 'Клиника Х');
   assert.equal(category, 'Партнёры');
   assert.equal(mode, 'Вручную');            // reward rate named exactly like the source
-  assert.equal(count, 2);
-  assert.equal(amount, 1090000);            // 90 000 + 1 000 000
+  // EASYMED_REVIEW crm-marketing-medreps-5 — Bob's INV-2 is still unpaid (and has no
+  // payer), so the clinic has received nothing for it and owes no referral reward yet
+  // (the doctor-fee basis, DOCTOR_PAY_BASIS_V1). It was 2 / 1 090 000 / 109 000.
+  assert.equal(count, 1);
+  assert.equal(amount, 90000);              // Ann's paid INV-1 after its discount
   assert.equal(pct, 10);
-  assert.equal(reward, 109000);
+  assert.equal(reward, 9000);
 });
 
 test('invoices_full: RU statuses, payer resolution, owed', () => {
@@ -130,7 +133,9 @@ test('invoices_full: RU statuses, payer resolution, owed', () => {
   assert.equal(r.rows.length, 2);
   const cols = r.columns;
   const bob = r.rows.find(x => x[cols.indexOf('Пациент')] === 'Bob');
-  assert.equal(bob[cols.indexOf('Кто платит')], 'ООО Ромашка');
+  // INVOICES_FULL_PAYER_V1 — «Кто платит» — плательщик СЧЁТА. Карточка Боба приписана
+  // к «Ромашке», но INV-2 выставлен ему самому (payer_id пуст) — значит, «Пациент».
+  assert.equal(bob[cols.indexOf('Кто платит')], 'Пациент');
   assert.equal(bob[cols.indexOf('Остаток / долг')], 1000000);
   assert.equal(bob[cols.indexOf('Статус')], 'Не оплачен');
   const ann = r.rows.find(x => x[cols.indexOf('Пациент')] === 'Ann');
@@ -371,6 +376,38 @@ test('гонорар врача следует за днём оплаты вме
   const { db } = seedRu();
   const c = runReport(db, { kind: 'doctor_salaries', from: '2026-08-05', to: '2026-08-05' }, user);
   assert.equal(c.rows.length, 1, 'INV-1 оплачен 05.08 — врач в отчёте за этот день');
+  db.close();
+});
+
+// REVENUE_DATE_V1 — график «по месяцам» в «Отчёте владельца» ставит деньги на
+// месяц ОПЛАТЫ, как и KPI на том же экране. Он группировал по дню выписки счёта:
+// счёт, выписанный 30 ноября и оплаченный 1 декабря, давал в декабрьском отчёте
+// «Общая выручка» 150 000, а на графике рядом — декабрь 0, ноябрь 150 000.
+// Даты считаются от сегодняшнего дня (последний день прошлого месяца → первый
+// день этого), чтобы оба месяца всегда были в окне «последних 12».
+test('owner_report: график по месяцам — тот же месяц оплаты, что и KPI', () => {
+  const db = openDb(':memory:'); migrate(db);
+  db.prepare("INSERT INTO users (id,username,password_hash,role) VALUES (1,'a','x','admin')").run();
+  const one = (sql, ...p) => db.prepare(sql).get(...p).d;
+  const curFirst = one("SELECT date('now','localtime','start of month') d");
+  const prevFirst = one("SELECT date(?, '-1 month') d", curFirst);
+  const prevLast = one("SELECT date(?, '-1 day') d", curFirst);
+  const todayLocal = one("SELECT date('now','localtime') d");
+  // Полдень по местному времени, записанный в UTC, как пишет база.
+  const noonUtc = (day) => one("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ? || ' 12:00:00', 'utc') d", day);
+  const pid = db.prepare("INSERT INTO patients (full_name, mrn, branch_id) VALUES ('Тест Пациент','P-1',1)").run().lastInsertRowid;
+  const sid = db.prepare("INSERT INTO services (name, price, tax_rate) VALUES ('Консультация',150000,0)").run().lastInsertRowid;
+  const inv = db.prepare(`INSERT INTO invoices (invoice_number, patient_id, branch_id, subtotal, discount_amount, total_amount, paid_amount, status, created_by, created_at, paid_at)
+    VALUES ('INV-EOM',?,1,150000,0,150000,150000,'paid',1,?,?)`).run(pid, noonUtc(prevLast), noonUtc(curFirst)).lastInsertRowid;
+  db.prepare("INSERT INTO invoice_items (invoice_id, service_id, description, quantity, unit_price, total) VALUES (?,?,'Консультация',1,150000,150000)").run(inv, sid);
+
+  const cur = ownerReport(db, { from: curFirst, to: todayLocal }, user);
+  const prev = ownerReport(db, { from: prevFirst, to: prevLast }, user);
+  assert.equal(cur.kpis.revenue, 150000, 'KPI этого месяца — деньги пришли в нём');
+  assert.equal(prev.kpis.revenue, 0, 'KPI прошлого месяца — в нём был только счёт');
+  // monthly — последние 12 месяцев, старый первым: [10] — прошлый, [11] — этот.
+  assert.equal(cur.monthly[11].value, 150000, 'график: этот месяц — как KPI');
+  assert.equal(cur.monthly[10].value, 0, 'график: прошлый месяц — пусто, как KPI');
   db.close();
 });
 

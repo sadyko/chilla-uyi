@@ -20,11 +20,11 @@ test('стоимость — цифрами и прописью', () => {
 
 test('без срока и стоимости — линии для руки, как и раньше', () => {
   const t = text(buildContractHtml({ patient: PATIENT, date: '2026-11-16' }));
-  assert.match(t, /Предварительный срок оказания Услуг с «» 2026г\. по «»2026г\./);
+  assert.match(t, /Предварительный срок оказания Услуг с «» 20г\. по «»20г\./);
   assert.match(t, /определена Сторонами в размере сум с учетом НДС\./);
   // Половина срока — вторая половина остаётся линией.
   const half = text(buildContractHtml({ patient: PATIENT, date: '2026-11-16', period: { from: '2026-11-16' } }));
-  assert.ok(half.includes('с «16» ноября 2026г. по «»2026г.'), half.slice(half.indexOf('Предварительный'), half.indexOf('Предварительный') + 120));
+  assert.ok(half.includes('с «16» ноября 2026г. по «»20г.'), half.slice(half.indexOf('Предварительный'), half.indexOf('Предварительный') + 120));
   // Ноль — это стоимость, а не «не указано».
   assert.ok(text(buildContractHtml({ patient: PATIENT, date: '2026-11-16', amount: 0 })).includes('в размере 0 (ноль) сум'));
 });

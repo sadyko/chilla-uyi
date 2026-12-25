@@ -6,8 +6,8 @@ try { document.title = (document.title || 'EasyMed Light') + ' · b2107a'; } cat
 
 import { supabase, pingSupabase } from './supabase.js';
 import { SECTIONS } from './admin/sections.js?v=rolecmp1';
-import { h, Icon, clear, initials } from './admin/ui.js';
-import { phoneInput } from './admin/phone-input.js?v=ph1';
+import { h, Icon, clear, initials, toast } from './admin/ui.js';   // toast: EASYMED_REVIEW client-shell-3 — «Пароль изменён.»
+import { phoneInput } from './admin/phone-input.js?v=fin2';
 import {
     isModuleAllowed, isRouteAllowed,
     setFullAccess, setEffectiveFromRole, setEffectiveFromRoles, currentRoleLabel,
@@ -23,69 +23,70 @@ import { wireNavDrawer, applyStoredCollapse, isNarrowViewport } from './admin/na
 import {
     verifyLogin, actorFromUser,
     rehydrateUserFromSession, completeFirstLoginReset, signOutAndReload,
+    changeOwnPassword,   // EASYMED_REVIEW client-shell-3 — «Сменить пароль»
 } from './admin/auth.js?v=fin2';
 import { t, tr, getLang, setLang, onLangChange } from './admin/i18n.js?v=fin2';   // TS_TAB_I18N_V1 — tr() for tab labels
 import { versionLine, paintVersion } from './admin/app-version.js?v=fin2';   // APP_VERSION_V1 — «Версия X» в меню пользователя
-import { initClinicContext, ensureClinicContext } from './admin/clinic-context.js?v=localclinic2';   // CLINIC_AFTER_LOGIN_V1
+import { initClinicContext, ensureClinicContext } from './admin/clinic-context.js?v=fin2';   // CLINIC_AFTER_LOGIN_V1
 import { renderVerificationBanner } from './admin/verify-banner.js?v=vb2';   // MODEL_A_VERIFY_V1
 import { renderSetupChecklist } from './admin/setup-checklist.js?v=nolicense1';     // ONBOARDING_CHECKLIST_V1
 import { renderNotifications } from './admin/notifications.js?v=nolicense1';      // NOTIF_CENTER_V1
 import { initBranchContext, onBranchChange } from './admin/branch-context.js?v=bc3';
 import { renderBranchPicker } from './admin/branch-picker.js';
-import { loadDocBrandingAsync } from './admin/views/doc-settings.js?v=sep04cut';   // DOC_SETTINGS_UNIFY_V1
+import { loadDocBrandingAsync } from './admin/views/doc-settings.js?v=fin2';   // DOC_SETTINGS_UNIFY_V1
 
 import { renderDashboard }    from './admin/views/dashboard.js?v=dash4';
 import { renderFinance }      from './admin/views/finance.js?v=fin2';   // FIN_ROLE_V1 — «Финансы»
 import { renderPublicSite }   from './admin/views/public-site.js?v=pub6';   // PUBLIC_SITE_V1
-import { renderPatients }     from './admin/views/patients.js?v=tabletnav1';
-import { renderVisits }       from './admin/views/visits.js?v=tabletnav1';   // VISITS_V1 — money-free scheduling
-import { renderServices }     from './admin/views/services.js?v=aug17e';   // SERVICES_CATALOG_V1 — + routing type + Type/Doctor/Lab columns + radiology
-import { renderRegistration } from './admin/views/registration.js?v=sep04c';
-import { renderRoomCalendar } from './admin/views/room-calendar.js?v=aug17e';   // RESCAL_WIRE_V1 — «Календарь записи» (legacy Scheduling retired)
+import { renderPatients }     from './admin/views/patients.js?v=fin2';
+import { renderVisits }       from './admin/views/visits.js?v=fin2';   // VISITS_V1 — money-free scheduling
+import { renderServices }     from './admin/views/services.js?v=fin2';   // SERVICES_CATALOG_V1 — + routing type + Type/Doctor/Lab columns + radiology
+import { renderRegistration } from './admin/views/registration.js?v=fin2';
+import { renderRoomCalendar } from './admin/views/room-calendar.js?v=fin2';   // RESCAL_WIRE_V1 — «Календарь записи» (legacy Scheduling retired)
 import { renderConsultation }     from './admin/views/consultation.js?v=fin2';
-import { renderServiceWorkspace } from './admin/views/service-workspace.js?v=aug17e';
-import { renderPatientCard }  from './admin/views/patient-card.js?v=depacc2';   // PATIENT_CARD_DESIGN_V2 + SVC_ROW_ACTIONS_V1 (?v must match service-workspace.js)
+import { renderServiceWorkspace } from './admin/views/service-workspace.js?v=fin2';
+import { renderPatientCard }  from './admin/views/patient-card.js?v=fin2';   // PATIENT_CARD_DESIGN_V2 + SVC_ROW_ACTIONS_V1 (?v must match service-workspace.js)
 import { renderPlaceholder }  from './admin/views/placeholder.js';
 import { renderSectionCrud }  from './admin/views/section-crud.js?v=fin2';
 import { renderCashier, renderCashierHead } from './admin/views/cashier-desk.js?v=fin2';   // CASHIER_DESIGN_V2 + CASHIER_ROW_FIT_V1 — patient cell width, RU status, compact date
 import { renderReport }       from './admin/views/report.js';
-import { renderLaboratory }   from './admin/views/laboratory.js?v=labacc1';   // LAB_GROUP_V1 — patient-grouped queue + combined worksheet
-import { renderProcedures }   from './admin/views/procedures.js?v=unassigned1';
-import { renderQueue }       from './admin/views/queue.js?v=q6';   // QUEUE_BOARD_V1
-import { renderFunds }        from './admin/views/funds.js?v=fundscroll1';   // FUND_CASES_V1
+import { renderLaboratory }   from './admin/views/laboratory.js?v=fin2';   // LAB_GROUP_V1 — patient-grouped queue + combined worksheet
+import { renderProcedures }   from './admin/views/procedures.js?v=fin2';
+import { renderQueue }       from './admin/views/queue.js?v=fin2';   // QUEUE_BOARD_V1
+import { renderFunds }        from './admin/views/funds.js?v=fin2';   // FUND_CASES_V1
 import { renderMedreps }      from './admin/views/medreps.js?v=fin2';   // MEDREPS_V1
-import { renderCrm }          from './admin/views/crm.js?v=crmwide1';   // CRM_V10 — поиск пациента: телефон (и короткая форма), дата рождения; CRM_SERVICE_FILTER_V1 — рейка категорий (тег поднят, иначе браузер оставит старую копию)
-import { renderDocsArchive }  from './admin/views/docs-archive.js?v=q3one';   // CLINICAL_DOCS_ARCHIVE_V1 — restored after concurrent clobber
-import { renderReports }      from './admin/views/reports.js?v=invstatus1';
+import { renderCrm }          from './admin/views/crm.js?v=fin2';   // CRM_V10 — поиск пациента: телефон (и короткая форма), дата рождения; CRM_SERVICE_FILTER_V1 — рейка категорий (тег поднят, иначе браузер оставит старую копию)
+import { renderDocsArchive }  from './admin/views/docs-archive.js?v=fin2';   // CLINICAL_DOCS_ARCHIVE_V1 — restored after concurrent clobber
+import { renderReports }      from './admin/views/reports.js?v=fin2';
 import { renderReportsHub }   from './admin/views/reports-hub.js?v=fin2';   // REPORTS_HUB_RU_V1 — «Отчёты» card grid + full-screen report builder
-import { renderWardBeds }     from './admin/views/ward-beds.js?v=ahx5';   // INPATIENT_LOCAL_V1 — fresh local ward/bed board (legacy beds.js was cloud-coupled)
+import { renderWardBeds }     from './admin/views/ward-beds.js?v=fin2';   // INPATIENT_LOCAL_V1 — fresh local ward/bed board (legacy beds.js was cloud-coupled)
 import { renderDoctorRoom }   from './admin/views/doctor-room.js?v=docroom1';   // DOCTOR_ROOM_V1 — Кабинет врача (consultation queue)
 import { renderEmployees }    from './admin/views/employees.js?v=fin2';   // EMPLOYEE_EDITOR_V3 — per-service rate tables; v11 = RATE_LOAD_V2 (fixed rate survives reopen)
 import { renderMarketing }    from './admin/views/marketing.js?v=btnright1';
-import { renderCallCenter }   from './admin/views/callcenter.js';
-import { renderDocuments }    from './admin/views/documents.js?v=doc-company1';
+import { renderCallCenter }   from './admin/views/callcenter.js?v=fin2';   // EASYMED_REVIEW crm-marketing-medreps-9 — демо-данные без настоящих на вид имён
+import { renderDocuments }    from './admin/views/documents.js?v=fin2';
 import { renderLabSettings } from './admin/views/lab-settings.js?v=lispick1';   // LAB_SETTINGS_V1
-import { renderDiscountsSettings } from './admin/views/discounts-settings.js?v=btnright1';   // PATIENT_DISCOUNTS_V1
+import { renderDiscountsSettings } from './admin/views/discounts-settings.js?v=fin2';   // PATIENT_DISCOUNTS_V1
 import { renderApiSettings } from './admin/views/api-settings.js?v=api4';   // CLINIC_API_V1
 import { renderDoctorPay } from './admin/views/doctor-pay.js?v=fin2';   // DOCTOR_PAY_BULK_V1
 import { renderReferralSettings } from './admin/views/referral-settings.js?v=rr1';   // REFERRAL_REWARDS_V1
 import { renderCashierSettings } from './admin/views/cashier-settings.js?v=shiftmode1';   // CASHIER_SHIFT_MODE_V1
-import { renderTelegramSettings } from './admin/views/telegram-settings.js?v=tgcalm1';   // TELEGRAM_BOT_V1
+import { renderTelegramSettings } from './admin/views/telegram-settings.js?v=fin2';   // TELEGRAM_BOT_V1
 import { renderTelegramDeeplinks } from './admin/views/telegram-deeplinks.js?v=funnel2';   // TELEGRAM_DEEPLINK_V1
-import { renderCommercialTools } from './admin/views/commercial-tools.js?v=ctools1';   // COMMERCIAL_TOOLS_V1
+import { renderCommercialTools } from './admin/views/commercial-tools.js?v=fin2';   // COMMERCIAL_TOOLS_V1
 import { renderTelegramChat } from './admin/views/telegram-chat.js?v=tgc7';   // TELEGRAM_CHAT_V1
 import { renderConsultationTypes } from './admin/views/consultation-types.js?v=ct5';   // CONSULTATION_TYPES_RESTORE
 import { renderPharmacy }    from './admin/views/pharmacy.js?v=ph2';   // PHARMACY_V1
 import { renderRequestsInbox } from './admin/views/requests-inbox.js?v=btnright1';
 import { renderPacs }         from './admin/views/pacs.js';
-import { renderInventory }    from './admin/views/inventory.js?v=inv4';   // INVENTORY_UI_V1 — Suppliers/PO/Requisitions/Counts tabs live
+import { renderInventory }    from './admin/views/inventory.js?v=fin2';   // INVENTORY_UI_V1 — Suppliers/PO/Requisitions/Counts tabs live
 import { renderSettingsHub }  from './admin/views/settings-hub.js?v=fin2';   // SETTINGS_HUB_V1 — Документы -> rich designer; Пациенты -> settings:patients route
-import { renderPatientDocuments } from './admin/views/patient-documents.js?v=docsmodern1';   // PATIENT_DOCUMENTS_V1
-import { renderDocumentsSettings } from './admin/views/documents-settings.js?v=doc2';   // DOCUMENTS_SETTINGS_V1
+import { renderPatientDocuments } from './admin/views/patient-documents.js?v=fin2';   // PATIENT_DOCUMENTS_V1
+import { renderDocumentsSettings } from './admin/views/documents-settings.js?v=fin2';   // DOCUMENTS_SETTINGS_V1
 import { renderWebsiteSettings } from './admin/views/website-settings.js?v=web1';   // WEBSITE_ADMIN_V1
-import { renderWebsiteRequests } from './admin/views/website-requests.js?v=web1';   // WEBSITE_ADMIN_V1
-import { renderWebsiteReport } from './admin/views/website-report.js?v=web1';   // WEBSITE_ADMIN_V1 (W3 Task 4)
-import { renderSalesKpiReport } from './admin/views/sales-kpi-report.js?v=salkpi1';   // SALES_KPI_V1
+import { renderWebsiteRequests } from './admin/views/website-requests.js?v=fin2';   // WEBSITE_ADMIN_V1
+import { renderWebsiteReport } from './admin/views/website-report.js?v=fin2';   // WEBSITE_ADMIN_V1 (W3 Task 4)
+import { renderSalesKpiReport } from './admin/views/sales-kpi-report.js?v=fin2';   // SALES_KPI_V1, SALES_KPI_I18N_V1
 
 // ---------------------------------------------------------------------------
 // Nav definition — mirrors design-sample/src/app.jsx exactly + Settings group
@@ -389,6 +390,16 @@ function initialTabLabel(view, payload) {
     return view;
 }
 
+// EASYMED_REVIEW client-shell-7 — the tab keeps its raw label (so a language
+// switch repaints it) and is translated when painted. «Report · <section>» is two
+// dictionary entries, not one (initialTabLabel above), so it is translated in two halves.
+function tabText(label) {
+    const s = String(label ?? '');
+    const report = 'Report · ';
+    if (s.startsWith(report)) return tr('Report') + ' · ' + tr(s.slice(report.length));
+    return tr(s);
+}
+
 // Called by views (or anyone) to update their tab's label once they
 // know the real one (e.g. patient name fetched async).
 window.easymedSetTabLabel = function setTabLabel(tabId, label) {
@@ -469,8 +480,8 @@ function paintTabStrip() {
         <div class="ts-tab ${t.id === state.activeTabId ? 'active' : ''}"
              data-tab-id="${escapeAttr(t.id)}"
              draggable="true"
-             title="${escapeAttr(tr(t.label))}">
-            <span class="ts-tab-label">${escapeAttr(tr(t.label))}</span>
+             title="${escapeAttr(tabText(t.label))}">
+            <span class="ts-tab-label">${escapeAttr(tabText(t.label))}</span>
             <button class="ts-tab-close" data-close-id="${escapeAttr(t.id)}" title="Close" aria-label="Close">×</button>
         </div>
     `).join('');
@@ -953,8 +964,10 @@ function accessDenied() {
         h('div', { style: { color: 'var(--crit-700)', display: 'flex', justifyContent: 'center', marginBottom: '10px' } },
             Icon('Warning', { size: 28 })),
         h('div', { style: { fontSize: '16px', fontWeight: 700, color: 'var(--ink-900)' } }, 'No access'),
+        // EASYMED_REVIEW client-shell-7 — the role sentence was an English template
+        // string, so tr() never found it. The role name goes into a {role} slot.
         h('div', { class: 'muted', style: { marginTop: '4px', fontSize: '13px' } },
-            role ? `The “${role}” role doesn’t have access to this section.` : 'You don’t have access to this section.'),
+            role ? tr('У роли «{role}» нет доступа к этому разделу.').replace('{role}', tr(role)) : 'У вас нет доступа к этому разделу.'),
         h('button', { class: 'btn btn-outline', style: { marginTop: '16px' }, onclick: () => navigate(firstAllowedView()) },
             'Go to my home page'),
     );
@@ -1139,6 +1152,10 @@ function formatBadge(n) {
 // Pull real counts from Supabase + re-render the sidebar. Errors fail silent —
 // the badges just don't appear, the rest of the app keeps working.
 async function loadNavCounts() {
+    // EASYMED_REVIEW client-shell-10 — the 20 s timer starts at module load, before
+    // login. Until onAuthed() sets CURRENT_USER every request here is a 401 (and the
+    // access check reads «full access»), so the login screen asks for nothing.
+    if (!window.CURRENT_USER) return;
     // PHASE2A_SHELL — trimmed to the Patients count only. The other badge
     // queries (visits, visit_services, invoices) target tables that don't
     // exist yet in local mode; each returned a non-fatal 403 individually,
@@ -1804,9 +1821,13 @@ function renderAccountControls() {
     foot.appendChild(wrap);
 }
 
-// Change-password modal — uses supabase.auth.updateUser, which rotates the
-// password of the CURRENT session's user. No admin rights needed; every role
-// can change their own password here.
+// Change-password modal — the CURRENT session's user changes their own password.
+// No admin rights needed; every role can change their own password here.
+// EASYMED_REVIEW client-shell-3 — asks for the current password and calls
+// POST /api/auth/password (changeOwnPassword, admin/auth.js). It used to call the
+// supabase.auth.updateUser shim, which always answered «not supported», and the
+// success branch called toast() without importing it. Texts set through
+// textContent and toast() do not pass through h(), so they go through tr().
 function openChangePasswordModal() {
     const overlay = h('div', { class: 'modal', style: { zIndex: '9000' } });
     const close = () => overlay.remove();
@@ -1818,23 +1839,33 @@ function openChangePasswordModal() {
         border: '1px solid var(--ink-200)', borderRadius: '9px',
         fontSize: '13.5px', fontFamily: 'inherit', outline: 'none',
     };
+    const curInp   = h('input', { type: 'password', placeholder: 'Текущий пароль', autocomplete: 'current-password', style: inpStyle });
     const passInp  = h('input', { type: 'password', placeholder: 'Новый пароль (мин. 8 символов)', autocomplete: 'new-password', style: inpStyle });
     const pass2Inp = h('input', { type: 'password', placeholder: 'Повторите пароль', autocomplete: 'new-password', style: inpStyle });
+    // bcrypt берёт только первые 72 байта: длиннее — сервер откажет (кириллица — 2 байта на букву).
+    const tooLong = (s) => new TextEncoder().encode(s).length > 72;
+    const fail = (msg, inp) => { errEl.textContent = tr(msg); if (inp) inp.focus(); };
 
     const saveBtn = h('button', { class: 'btn btn-primary', style: { minWidth: '120px', justifyContent: 'center' } }, 'Сохранить');
     saveBtn.addEventListener('click', async () => {
         errEl.textContent = '';
-        const p1 = passInp.value, p2 = pass2Inp.value;
-        if (p1.length < 8)  { errEl.textContent = 'Минимум 8 символов.'; passInp.focus(); return; }
-        if (p1 !== p2)      { errEl.textContent = 'Пароли не совпадают.'; pass2Inp.focus(); return; }
+        const cur = curInp.value, p1 = passInp.value, p2 = pass2Inp.value;
+        if (!cur)           return fail('Введите текущий пароль.', curInp);
+        if (p1.length < 8)  return fail('Минимум 8 символов.', passInp);
+        if (tooLong(p1))    return fail('Пароль слишком длинный.', passInp);
+        if (p1 !== p2)      return fail('Пароли не совпадают.', pass2Inp);
         saveBtn.disabled = true;
         try {
-            const { error } = await supabase.auth.updateUser({ password: p1, data: { password_set: true } });
-            if (error) { errEl.textContent = 'Не удалось сменить пароль: ' + error.message; return; }
+            const res = await changeOwnPassword(cur, p1);
+            if (res.error) {
+                const code = res.error.code;
+                if (code === 'wrong_password') return fail('Текущий пароль неверен.', curInp);
+                if (code === 'locked')         return fail('Слишком много попыток. Попробуйте через несколько минут.');
+                if (code === 'weak_password')  return fail(tooLong(p1) ? 'Пароль слишком длинный.' : 'Минимум 8 символов.', passInp);
+                return fail('Не удалось сменить пароль. Проверьте связь с сервером и повторите.');
+            }
             close();
-            toast('Пароль изменён.');
-        } catch (e) {
-            errEl.textContent = 'Ошибка: ' + (e.message || e);
+            toast(tr('Пароль изменён.'), 'ok');
         } finally {
             saveBtn.disabled = false;
         }
@@ -1847,8 +1878,8 @@ function openChangePasswordModal() {
         ),
         h('div', { class: 'modal-body', style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
             h('div', { class: 'muted', style: { fontSize: '12.5px' } },
-                'Новый пароль вступает в силу сразу; активные сессии на других устройствах не разрываются.'),
-            passInp, pass2Inp, errEl,
+                'Новый пароль вступает в силу сразу; на других устройствах нужно будет войти заново.'),
+            curInp, passInp, pass2Inp, errEl,
         ),
         h('footer', { class: 'modal-foot' },
             h('span', { class: 'grow' }),   // BTNS_RIGHT_V1
@@ -1858,7 +1889,7 @@ function openChangePasswordModal() {
     );
     overlay.appendChild(card);
     document.body.appendChild(overlay);
-    setTimeout(() => passInp.focus(), 0);
+    setTimeout(() => curInp.focus(), 0);
     const onKey = (ev) => { if (ev.key === 'Escape') { close(); document.removeEventListener('keydown', onKey); } };
     document.addEventListener('keydown', onKey);
 }
@@ -1997,23 +2028,11 @@ function showLogin() {
         userInp, passInp, btn, errEl,
     );
 
-    // Secondary action — opens the self-signup screen. Type=button keeps it
-    // from accidentally submitting the login form.
-    const createAcctBtn = h('button', {
-        type: 'button',
-        class: 'btn btn-outline',
-        style: { width: '100%', justifyContent: 'center', height: '38px', fontSize: '13px' },
-        onclick: () => showSignup(),
-    }, 'Create an account');
-
-    const signupRow = h('div', { style: { width: '100%', display: 'flex', flexDirection: 'column', gap: '8px' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--ink-400)', fontSize: '11.5px' } },
-            h('div', { style: { flex: '1', height: '1px', background: 'var(--ink-100)' } }),
-            h('span', null, "Don't have an account?"),
-            h('div', { style: { flex: '1', height: '1px', background: 'var(--ink-100)' } }),
-        ),
-        createAcctBtn,
-    );
+    // EASYMED_REVIEW client-shell-9 — the sign-up button that stood here opened the
+    // hosted cloud sign-up (a free trial on the public site) and sent the clinic PC
+    // to the internet. Here staff accounts are made by the clinic administrator.
+    const askAdmin = h('div', { style: { color: 'var(--ink-500)', fontSize: '12px', textAlign: 'center' } },
+        'Нет учётной записи? Обратитесь к администратору клиники.');
 
     const card = h('div', {
         style: {
@@ -2036,7 +2055,7 @@ function showLogin() {
             h('div', { style: { fontSize: '12.5px', color: 'var(--ink-500)', marginTop: '2px' } }, 'Sign in to continue'),
         ),
         form,
-        signupRow,
+        askAdmin,
     );
 
     // LOGIN_HERO_V1 — экран входа на два поля: слева живая медицинская
@@ -2509,10 +2528,7 @@ async function boot() {
         return;
     }
 
-    await onAuthed(userRow);
-    if (!userRow.is_super_admin) {
-        renderNotifications(clinic).catch((e) => console.warn('[notifications]', e));   // NOTIF_CENTER_V1 — unified bell + dismissible banners
-    }
+    await onAuthed(userRow);   // also paints the bell and banners (EASYMED_REVIEW client-shell-11)
 }
 
 async function signOutAndShowPendingReview(clinic) {
@@ -2551,6 +2567,12 @@ async function onAuthed(userRow) {
     state.user = actorFromUser(userRow);
     await applyActorPermissions(state.user);
     startApp();
+    // EASYMED_REVIEW client-shell-11 — the bell and banners are painted here, not in
+    // boot(): a login through the form or the first-login reset never reloads the page,
+    // so a boot-only call left them missing until F5. Not awaited, as before.
+    if (!userRow.is_super_admin) {
+        renderNotifications(window.CLINIC).catch((e) => console.warn('[notifications]', e));   // NOTIF_CENTER_V1 — unified bell + dismissible banners
+    }
 }
 
 // SIDEBAR_COLLAPSE_V1 — chevron collapses the global left nav; the floating
@@ -2596,7 +2618,9 @@ function wireSidebarCollapse() {
 
 // Renders the app shell for the now-authenticated actor.
 function startApp() {
-    window.easymed = { state, supabase, navigate };
+    // EASYMED_REVIEW client-shell-8 — merge, not replace: refreshNav and renderSidebar
+    // were put here at module load, and «Разделы меню» / the Telegram chat call them.
+    window.easymed = Object.assign(window.easymed || {}, { state, supabase, navigate });
     // LICENSE_V1 — заслон активации отключён (activation lock disabled).
     if (false) installLicenseGuard({
         isAdmin: !!(state.user && state.user.is_admin),
@@ -2648,6 +2672,12 @@ function startApp() {
 
 function applyTopbarLang() {
     if (searchEl) searchEl.placeholder = t('topbar.search', searchEl.placeholder);
+    // EASYMED_REVIEW client-shell-7 — admin.html writes this hint in Russian.
+    const reload = document.getElementById('topbar-reload');
+    if (reload) {
+        reload.title = tr('Обновить приложение');
+        reload.setAttribute('aria-label', tr('Обновить приложение'));
+    }
     const langBox = document.getElementById('topbar-lang');
     if (langBox) {
         langBox.querySelectorAll('button[data-lang]').forEach(b =>
@@ -2704,8 +2734,11 @@ if (typeof window !== 'undefined') {
         if (__emStandalone() || document.getElementById('em-install-btn')) return;
         const btn = document.createElement('button');
         btn.id = 'em-install-btn'; btn.type = 'button'; btn.className = 'em-install-fab';
-        btn.title = 'Установить EasyMed Light как приложение';
-        btn.innerHTML = __emDlSvg + '<span>Установить приложение</span>';
+        btn.title = tr('Установить EasyMed Light как приложение');   // EASYMED_REVIEW client-shell-7
+        btn.innerHTML = __emDlSvg;
+        const label = document.createElement('span');
+        label.textContent = tr('Установить приложение');
+        btn.appendChild(label);
         btn.addEventListener('click', async () => {
             if (!__emInstallPrompt) return;
             btn.disabled = true;

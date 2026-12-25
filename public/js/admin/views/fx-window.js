@@ -6,7 +6,7 @@
 // fx_rate_set / fx_fetch_now / fx_settings_save — править.
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, field } from '../ui.js';
-import { tr } from '../i18n.js';
+import { tr, serverText } from '../i18n.js';
 import { formatRate } from '../../shared/fx.js?v=fx1';   // тот же адрес, что у кассы: один модуль, не два
 import { finAllowed } from '../permissions.js';
 
@@ -52,7 +52,7 @@ export function renderFxPanel(container) {
         clear(root);
         actionBtns = [];
         if (error || !data) {
-            root.appendChild(h('div', { class: 'muted' }, (error && error.message) || tr('Не удалось загрузить курс.')));
+            root.appendChild(h('div', { class: 'muted' }, serverText((error && error.message) || 'Не удалось загрузить курс.')));
             return;
         }
         curMonth = String(data.today || '').slice(0, 7);
@@ -106,7 +106,8 @@ export function renderFxPanel(container) {
         auto.addEventListener('change', async () => {
             const on = auto.checked;
             const { error: e } = await supabase.rpc('fx_settings_save', { auto_fetch: on });
-            if (e) { auto.checked = !on; toast(e.message || tr('Не сохранилось.'), 'fail'); } else toast(tr('Сохранено'), 'ok');
+            // EASYMED_REVIEW client-i18n-4 — отказ сервера на языке экрана (раньше — как есть, по-русски).
+            if (e) { auto.checked = !on; toast(serverText(e.message || 'Не сохранилось.'), 'fail'); } else toast(tr('Сохранено'), 'ok');
         });
         root.appendChild(h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', fontSize: '13px', marginBottom: '10px' } },
             auto, 'Получать курс с ofb.uz автоматически'));
@@ -115,7 +116,7 @@ export function renderFxPanel(container) {
             setBusy(true);
             const { data: r, error: e } = await supabase.rpc('fx_fetch_now', {});
             setBusy(false);
-            if (e) toast(e.message || tr('Не получилось.'), 'fail');
+            if (e) toast(serverText(e.message || 'Не получилось.'), 'fail');
             else if (r && r.ok && r.saved === false) toast(fmt('На {d} уже стоит ручной курс — он остался.', { d: ru(r.day) }), 'info');
             else if (r && r.ok) toast(fmt('Курс OFB: {rate} на {d}', { rate: formatRate(r.buy), d: ru(r.day) }), 'ok');
             else toast(fmt('Курс не получен: {e}', { e: (r && r.error) || '' }), 'fail');
@@ -132,7 +133,7 @@ export function renderFxPanel(container) {
             const day = dayInp.value;
             const { error: e } = await supabase.rpc('fx_rate_set', { day, buy: buyInp.value });
             setBusy(false);
-            if (e) { toast(e.message || tr('Не сохранилось.'), 'fail'); return; }
+            if (e) { toast(serverText(e.message || 'Не сохранилось.'), 'fail'); return; }
             toast(tr('Курс сохранён'), 'ok');
             // Курс в прошлый месяц — открыть тот месяц. Перелистнул человек за время
             // сохранения — остаться там, где он сейчас.

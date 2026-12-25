@@ -3544,9 +3544,20 @@ table.tbl tbody tr:last-child td { border-bottom: 0; }
     color: var(--primary-700); background: var(--primary-50, #e8f3f2); border-radius: 999px; padding: 3px 11px; }
 .rt-sel > i { width: 6px; height: 6px; border-radius: 50%; background: var(--primary-500); display: block; }
 
+/* EASYMED_REVIEW client-styles-1 — the rate column stays 176px here. At 150px the
+   «% | сум» switch (75px), the 7px gap and the .rt-num padding left 26px for digits:
+   50 000 read «5000», 150 000 and 1 500 000 both «1500». The name column (1fr) gives
+   up the 26px instead. */
 @media (max-width: 1100px) {
-    .rt-row { grid-template-columns: 26px 1fr 120px 110px 150px; gap: 8px; padding: 9px 10px; }
+    .rt-row { grid-template-columns: 26px 1fr 120px 110px 176px; gap: 8px; padding: 9px 10px; }
     .rt-row--noprice { grid-template-columns: 26px 1fr 120px 96px 96px; }
+}
+/* On a tablet the dialog is narrower than the fixed columns: the service name shrank to
+   one letter and .rt-box cut the header. Rows keep a floor (176px for the name) and the
+   list scrolls sideways; the sticky header is a row of the same grid, so it moves too. */
+@media (max-width: 900px) {
+    .rt-scroll { overflow-x: auto; }
+    .rt-row { min-width: 660px; }
 }
 /* ============================ end RATES_UI_V2 ============================ */
 

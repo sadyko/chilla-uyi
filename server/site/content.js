@@ -148,17 +148,25 @@ export function serviceBySlug(db, slug) {
      WHERE ws.published = 1 AND s.active = 1 AND ws.slug = ?`).get(slug));
 }
 
+// EASYMED_REVIEW website-admin-2 — как у врачей и услуг: JOIN только ради
+// departments.active, наружу идут лишь колонки оверлея. Отделение, закрытое в ЕРП,
+// уходит с сайта (список, страница, ссылки со страниц услуг), даже если галочку
+// «На сайте» не сняли.
 export function publishedDepartments(db) {
   return cached('departments', () => db.prepare(`
-    SELECT id, slug, image_path, sort_order, content, department_id
-      FROM website_departments WHERE published = 1
-     ORDER BY sort_order, id`).all());
+    SELECT wdp.id, wdp.slug, wdp.image_path, wdp.sort_order, wdp.content, wdp.department_id
+      FROM website_departments wdp
+      JOIN departments d ON d.id = wdp.department_id
+     WHERE wdp.published = 1 AND d.active = 1
+     ORDER BY wdp.sort_order, wdp.id`).all());
 }
 
 export function departmentBySlug(db, slug) {
   return cached(`department:${slug}`, () => db.prepare(`
-    SELECT id, slug, image_path, sort_order, content, department_id
-      FROM website_departments WHERE published = 1 AND slug = ?`).get(slug));
+    SELECT wdp.id, wdp.slug, wdp.image_path, wdp.sort_order, wdp.content, wdp.department_id
+      FROM website_departments wdp
+      JOIN departments d ON d.id = wdp.department_id
+     WHERE wdp.published = 1 AND d.active = 1 AND wdp.slug = ?`).get(slug));
 }
 
 export function departmentDoctors(db, department_id) {
@@ -206,6 +214,18 @@ export function publishedPosts(db) {
      WHERE published = 1
      ORDER BY published_at DESC, id DESC
      LIMIT 20`).all());
+}
+
+// EASYMED_REVIEW public-site-9 — все опубликованные новости для sitemap.xml,
+// без LIMIT 20 ленты: с 21-й публикацией самая старая выпадала из sitemap, хотя
+// по своей ссылке открывается (postBySlug без лимита). Только слаг и content —
+// по content seo.js проверяет, что у новости есть заголовок.
+export function publishedPostSlugs(db) {
+  return cached('post-slugs', () => db.prepare(`
+    SELECT slug, content
+      FROM website_posts
+     WHERE published = 1
+     ORDER BY published_at DESC, id DESC`).all());
 }
 
 export function postBySlug(db, slug) {

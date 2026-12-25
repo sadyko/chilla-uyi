@@ -8,7 +8,7 @@
 import { supabase } from '../../supabase.js';
 import { h, Icon, toast, clear } from '../ui.js';
 import { formatMethods } from '../../shared/payment-methods.js?v=pm1';   // INVOICE_METHOD_COLUMN_V1 — общий словарь с сервером
-import { reportTotals } from './report-totals.js?v=rt1';   // REPORT_TOTALS_V1
+import { reportTotals } from './report-totals.js?v=fin2';   // REPORT_TOTALS_V1
 
 // The exact column order the owner spec'd. Keys map to fields we produce
 // in buildRevenueRow(); labels are the header row in the .xlsx.

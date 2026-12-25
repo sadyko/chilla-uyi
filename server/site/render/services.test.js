@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { startSite } from '../app.test.js';
 import { seedSite } from '../content.test.js';
 import { invalidateContentCache } from '../content.js';
+import { esc } from './layout.js';
+import { t } from '../i18n.js';
+import { priceFrom } from './helpers.js';
 
 // seedSite (content.test.js) не привязывает врача doc1 к отделению —
 // departmentDoctors() ищет по users.department_id, которого в общем
@@ -190,5 +193,36 @@ test('поиск и группа не сбрасывают друг друга',
     assert.match(html, /<input type="hidden" name="group" value="kardiologiya">/);
     // А чипсы несут текущий запрос с собой.
     assert.ok(html.includes('q=' + q), 'ссылки чипсов сохраняют запрос');
+  } finally { server.close(); }
+});
+
+// EASYMED_REVIEW public-site-5 — строка услуги (каталог и страница отделения) и
+// значок цены на странице услуги склеивали t('price.from') + ' ' + money() сами:
+// по-узбекски выходило «dan boshlab 50 000 so'm», а на главной (priceFrom) —
+// «50 000 so'mdan boshlab». Одна и та же цена читалась по-разному на двух экранах.
+test('цена «от»: по-узбекски послелог после суммы везде, как на главной', async () => {
+  const { server, base } = await startSite(seedSite);
+  invalidateContentCache();
+  try {
+    const uz = esc(priceFrom(50000, 'uz'));
+    assert.match(uz, /^50\u00A0000\u00A0so.+mdan boshlab$/, 'priceFrom: сумма, затем «dan boshlab»');
+    const word = esc(t('uz', 'price.from'));
+
+    const home = await (await fetch(base + '/uz/')).text();
+    assert.ok(home.includes(`svc-row__price">${uz}<`), 'главная — эталон');
+
+    for (const path of ['/uz/services', '/uz/departments/kardiologiya']) {
+      const html = await (await fetch(base + path)).text();
+      assert.ok(html.includes(`svc-row__price">${uz}<`), `${path}: цена как на главной`);
+      assert.ok(!html.includes(`svc-row__price">${word} `), `${path}: «dan boshlab» не впереди суммы`);
+    }
+
+    const svc = await (await fetch(base + '/uz/services/ekg')).text();
+    assert.ok(svc.includes(`<span class="badge">${uz}</span>`), 'страница услуги: значок цены как на главной');
+    assert.ok(!svc.includes(`<span class="badge">${word} `), 'страница услуги: «dan boshlab» не впереди суммы');
+
+    // ru/en — предлог впереди, как и было.
+    const ru = await (await fetch(base + '/ru/services')).text();
+    assert.ok(ru.includes(`svc-row__price">от\u00A050\u00A0000\u00A0сум<`), 'ru: «от 50 000 сум»');
   } finally { server.close(); }
 });

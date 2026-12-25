@@ -6,7 +6,7 @@
 // so the daily Telegram summary and the tests can call them directly.
 
 import { today, localDate, localMonth, inLocalRange } from '../domain/day.js';
-import { outstandingWhere } from '../domain/money.js';
+import { outstandingWhere, isOutstanding, isVoided } from '../domain/money.js';
 // INVOICE_METHOD_COLUMN_V1 — словарь способов оплаты общий с браузером. Тот же
 // приём, что в services/telegram/render.js, который берёт оттуда doc-render.js:
 // модуль чистый (без DOM и без node-встроенных), поэтому грузится в обоих.
@@ -357,15 +357,19 @@ export function referralRewards(db) {
   const rows = db.prepare('SELECT name, percent FROM referral_rewards WHERE active = 1').all();
   const byName = new Map(rows.map((r) => [r.name.trim().toLowerCase(), r.percent]));
 
-  // REFERRAL_SOURCE_OWN_REWARD_V1 — договор с КОНКРЕТНЫМ источником. Ключ —
-  // имя: и сводка, и расшифровка группируют направления по нему же.
+  // REFERRAL_SOURCE_OWN_REWARD_V1 — договор с КОНКРЕТНЫМ источником.
+  //
+  // EASYMED_REVIEW crm-marketing-medreps-6 — ключ договора — id источника
+  // (bySourceId): имя уникальным не бывает (уникален только код, миграция 085), и
+  // договор одного «Тестов А.» по имени доставался бы его тёзке. bySource (по имени)
+  // остаётся для вызова без id.
   const bySource = new Map();
+  const bySourceId = new Map();
   try {
-    for (const s of db.prepare('SELECT name, default_pct, group_rates FROM referral_sources WHERE custom_reward = 1').all()) {
-      bySource.set(String(s.name || '').trim().toLowerCase(), {
-        defaultPct: numOrNull(s.default_pct),
-        groups: parseGroupRates(s.group_rates),
-      });
+    for (const s of db.prepare('SELECT id, name, default_pct, group_rates FROM referral_sources WHERE custom_reward = 1').all()) {
+      const entry = { defaultPct: numOrNull(s.default_pct), groups: parseGroupRates(s.group_rates) };
+      bySource.set(String(s.name || '').trim().toLowerCase(), entry);
+      bySourceId.set(s.id, entry);
     }
   } catch (e) { /* до миграции 084 колонок нет — работаем по категориям */ }
 
@@ -380,7 +384,7 @@ export function referralRewards(db) {
       });
     }
   } catch (e) { /* до миграции 072 колонок нет — работаем по-старому */ }
-  return { byName, byCategory, bySource };
+  return { byName, byCategory, bySource, bySourceId };
 }
 
 // Порядок ставок, от точного к общему:
@@ -390,8 +394,11 @@ export function referralRewards(db) {
 //   4. «Общий»     — строка referral_rewards, названная как категория (наследие);
 //   5. ноль.
 // Экспортируется ради тестов: это денежный расчёт, глазами его не проверить.
-export function referralRewardPct(rewards, source, category, serviceTypeId) {
+// `sourceId` (EASYMED_REVIEW crm-marketing-medreps-6) — id источника строки: свой
+// договор ищется по нему, а не по имени, которое бывает у двух врачей сразу.
+export function referralRewardPct(rewards, source, category, serviceTypeId, sourceId) {
   const key = String(source || '').trim().toLowerCase();
+  const sid = Number(sourceId);
 
   // REFERRAL_SOURCE_OWN_REWARD_V1 — свой договор с этим врачом перекрывает
   // категорию ТАМ, ГДЕ ОН ЗАПОЛНЕН, и только там.
@@ -403,7 +410,9 @@ export function referralRewardPct(rewards, source, category, serviceTypeId) {
   // Ноль, введённый ЯВНО, — это ставка, а не пустота: «за лабораторию не
   // платим» остаётся выразимым, для этого в поле ставится 0. Пустое поле и 0
   // здесь означают разное, и различает их loader (numOrNull).
-  const mine = rewards.bySource && rewards.bySource.get(key);
+  const mine = (Number.isInteger(sid) && sid > 0 && rewards.bySourceId)
+    ? rewards.bySourceId.get(sid)
+    : (rewards.bySource && rewards.bySource.get(key));
   if (mine) {
     const t = Number(serviceTypeId);
     if (Number.isInteger(t) && mine.groups.has(t)) {
@@ -501,7 +510,9 @@ const ITEM_DISCOUNT_SQL = `CASE WHEN i.subtotal > 0
 // всех отчётах (в doctor_salaries его нет), и ссылка на s.tax_rate там уронила
 // бы запрос.
 const ITEM_TAX_RATE_SQL = `COALESCE((SELECT sx.tax_rate FROM services sx WHERE sx.id = ii.service_id), 0)`;
-const ITEM_AFTER_DISCOUNT_SQL = `(ii.total - (${ITEM_DISCOUNT_SQL}))`;
+// EASYMED_REVIEW crm-marketing-medreps-4 — экспорт: тем же правилом medreps.js считает
+// базу вознаграждения за внутреннее направление (строка счёта после скидки).
+export const ITEM_AFTER_DISCOUNT_SQL = `(ii.total - (${ITEM_DISCOUNT_SQL}))`;
 const ITEM_TAX_SQL = `(${ITEM_AFTER_DISCOUNT_SQL} * ${ITEM_TAX_RATE_SQL} / 100.0)`;
 const ITEM_NET_SQL = `(${ITEM_AFTER_DISCOUNT_SQL} - ${ITEM_TAX_SQL})`;
 
@@ -530,7 +541,11 @@ END`;
 // Отменённые и возвращённые счета исключены явно: по ним услуга не оказана
 // либо деньги вернули, и платить врачу не за что. Без этой оговорки в базу
 // попали бы 13 отменённых корпоративных счетов на 28,3 млн.
-const PAY_BASIS_SQL = `(i.status = 'paid'
+//
+// EASYMED_REVIEW crm-marketing-medreps-4/-5 — то же правило и для вознаграждения
+// рефералу (внешнему и внутреннему врачу): клиника платит за деньги, которые
+// получила, а не за выставленный и не оплаченный счёт.
+export const PAY_BASIS_SQL = `(i.status = 'paid'
   OR (i.payer_id IS NOT NULL AND i.status NOT IN ('void', 'refunded')))`;
 
 // Та часть начисленного, за которую клиника денег ЕЩЁ НЕ ПОЛУЧИЛА: счёт
@@ -538,6 +553,23 @@ const PAY_BASIS_SQL = `(i.status = 'paid'
 // видны отдельно, а не растворялись в общем гонораре, — иначе спор «клинике не
 // заплатили, а врачу уже начислили» не разрешить, не поднимая счета вручную.
 const UNSETTLED_SQL = `(i.payer_id IS NOT NULL AND i.status <> 'paid')`;
+
+// REPORT_DEPOSIT_LINES_V1 — какие строки счетов — выручка построчных отчётов
+// («Общая выручка», «Рефералы», «Рентабельность операций», «Отчёт владельца»).
+//
+// Не отменённые и не возвращённые (VOID_STATUSES): 'refunded' — деньги отданы назад.
+//
+// И не счёт депозита (DEP-…). Депозит — выручка в день приёма денег
+// (DEPOSIT_REVENUE_V1): так его считают дашборд, «Отчёт кассира» и отчёты по
+// платежам, а оплату «Кошельком» потом не считают. Построчные отчёты считают услуги,
+// и строка «Депозит (предоплата)» там удваивала деньги, потраченные с кошелька
+// (строка DEP + строка услуги), платила рефералу за предоплату и оставалась
+// выручкой после полного возврата. Счёт депозита узнаём так же, как сверка смен
+// (finance-shifts.js DEPOSIT_INVOICE): на него ссылается депозит, или его номер —
+// номер депозита. Оба поиска по индексу (миграции 071 и 117).
+export const LINE_REVENUE_SQL = `i.status NOT IN ('void', 'refunded')
+       AND NOT EXISTS (SELECT 1 FROM patient_deposits d WHERE d.invoice_id = i.id)
+       AND NOT EXISTS (SELECT 1 FROM patient_deposits d2 WHERE d2.deposit_number = i.invoice_number)`;
 
 function itemRowsQuery(db, args) {
   const { from, to } = resolveRange(db, args);
@@ -619,9 +651,15 @@ function itemRowsQuery(db, args) {
              ORDER BY vs2.id LIMIT 1)         AS added_service_by,
            pcre.full_name                     AS added_patient_by,
            rs.name                            AS referral,
+           -- EASYMED_REVIEW crm-marketing-medreps-6 — ключ источника: тёзки — разные врачи.
+           rs.id                              AS referral_id,
            rs.category                        AS referral_category,
            s.type_id                          AS service_type_id,
-           i.visit_id                         AS visit_id
+           -- EASYMED_REVIEW crm-marketing-medreps-5 — строка на основании выплаты
+           -- (DOCTOR_PAY_BASIS_V1): только с неё платится вознаграждение рефералу.
+           CASE WHEN ${PAY_BASIS_SQL} THEN 1 ELSE 0 END AS pay_basis,
+           i.visit_id                         AS visit_id,
+           ii.id                              AS item_id      -- SURGERY_CONSUMABLES_SPLIT_V1
       FROM invoice_items ii
       JOIN invoices i  ON i.id = ii.invoice_id
       JOIN patients pt ON pt.id = i.patient_id
@@ -638,7 +676,7 @@ function itemRowsQuery(db, args) {
       LEFT JOIN referral_sources rs ON rs.id = COALESCE(v.referral_source_id, pt.referral_source_id)
       ${ITEM_DOCTOR_JOIN}
      WHERE ${inLocalRange(REVENUE_DATE)}
-       AND i.status <> 'void'${bf.clause}${srcClause}
+       AND ${LINE_REVENUE_SQL}${bf.clause}${srcClause}
      ORDER BY i.created_at, ii.id
   `).all(from, to, ...bf.params, ...(srcIds || []));
   return rows;
@@ -655,22 +693,32 @@ function itemRowsQuery(db, args) {
 // Разойдись они — доверять нельзя ни одной.
 export function referralDetailReport(db, args) {
   const a = args || {};
-  const want = String(a.source || '').trim().toLowerCase();
+  // EASYMED_REVIEW crm-marketing-medreps-6 — источник задаётся id (source_id): так
+  // его открывают «Детали» сводки (row_ids — id) и ведомость врачу. Тёзки — разные
+  // врачи, и по имени лист одного собирал бы пациентов и выплату другого. `source`
+  // (имя) остаётся для старых вызовов: по нему — все источники с этим именем.
+  const sid = Number(a.source_id);
+  const byId = Number.isInteger(sid) && sid > 0 ? sid : null;
+  const want = byId ? '' : String(a.source || '').trim().toLowerCase();
   const rewardByName = referralRewards(db);
   const rows = [];
-  // REFERRAL_DETAIL_FAST_V1 — те же источники, что пройдут сравнение по имени
-  // ниже (сводка группирует по имени, и тёзки сливаются), но отобранные в SQL.
-  // toLowerCase — в JS: LOWER() в SQLite не знает кириллицы.
-  const q = want
-    ? { ...a, source_ids: db.prepare('SELECT id, name FROM referral_sources').all()
-        .filter((s) => String(s.name || '').trim().toLowerCase() === want).map((s) => s.id) }
-    : args;
+  // REFERRAL_DETAIL_FAST_V1 — те же источники, что пройдут сравнение ниже, но
+  // отобранные в SQL. toLowerCase — в JS: LOWER() в SQLite не знает кириллицы.
+  const q = byId
+    ? { ...a, source_ids: [byId] }
+    : want
+      ? { ...a, source_ids: db.prepare('SELECT id, name FROM referral_sources').all()
+          .filter((s) => String(s.name || '').trim().toLowerCase() === want).map((s) => s.id) }
+      : args;
   for (const r of itemRowsQuery(db, q)) {
     if (!r.referral) continue;
-    // Отбираем по ИМЕНИ источника — им же сводка и группирует строки.
+    // EASYMED_REVIEW crm-marketing-medreps-5 — неоплаченный счёт рефералу не платится
+    // (то же правило в сводке ниже): ведомость печатает «сумма оплаченных услуг».
+    if (!r.pay_basis) continue;
+    if (byId && r.referral_id !== byId) continue;
     if (want && String(r.referral).trim().toLowerCase() !== want) continue;
     const line = r.amount - r.discount;
-    const ref = referralRewardPct(rewardByName, r.referral, r.referral_category, r.service_type_id);
+    const ref = referralRewardPct(rewardByName, r.referral, r.referral_category, r.service_type_id, r.referral_id);
     // Та же подпись ставки, что и в «Общей выручке»: фикс печатаем словом,
     // иначе «0» рядом с ненулевой выплатой читается как «ставки нет».
     const rate = ref && ref.fix != null ? ('фикс ' + round2(ref.fix)) : (ref ? ref.pct : 0);
@@ -728,7 +776,7 @@ function totalRevenueReport(db, args) {
       // База выплаты реферала — сумма ПОСЛЕ СКИДКИ, ровно как в отчёте
       // «Рефералы»: процент с суммы до скидки платил бы за деньги, которых
       // клиника не получала.
-      const ref = referralRewardPct(rewardByName, r.referral, r.referral_category, r.service_type_id);
+      const ref = referralRewardPct(rewardByName, r.referral, r.referral_category, r.service_type_id, r.referral_id);
       return [r.date, r.invoice || '', r.patient, r.phone || '', r.mrn || '',
               r.has_bot ? 'да' : 'нет',
               r.service || '',
@@ -747,7 +795,9 @@ function totalRevenueReport(db, args) {
               // REFERRAL_FIXED_RATE_V1 — колонка «% реферала» показывает, КАКАЯ
               // ставка применилась: «фикс N» для суммы за единицу, иначе процент.
               r.referral ? (ref.fix != null ? ('фикс ' + round2(ref.fix)) : ref.pct) : '',
-              r.referral ? round2(referralRewardForLine(ref, after, r.qty)) : '',
+              // EASYMED_REVIEW crm-marketing-medreps-5 — выручка показывает и
+              // неоплаченный счёт, но выплаты по нему нет, как в «Рефералах».
+              r.referral ? (r.pay_basis ? round2(referralRewardForLine(ref, after, r.qty)) : 0) : '',
               INV_STATUS_RU[r.status] || r.status];
     }),
   };
@@ -758,8 +808,11 @@ function referralsReport(db, args) {
   const buckets = new Map();
   for (const r of itemRowsQuery(db, args)) {
     if (!r.referral) continue;
-    const b = buckets.get(r.referral) || {
-      source: r.referral, category: r.referral_category || '', count: 0, amount: 0,
+    if (!r.pay_basis) continue;   // EASYMED_REVIEW crm-marketing-medreps-5 — только полученные деньги
+    // EASYMED_REVIEW crm-marketing-medreps-6 — строка сводки — ИСТОЧНИК (id), а не
+    // имя: два «Тестов А.» — два врача, две выплаты.
+    const b = buckets.get(r.referral_id) || {
+      id: r.referral_id, source: r.referral, category: r.referral_category || '', count: 0, amount: 0,
       reward: 0, modes: new Set(),
     };
     b.count += 1;
@@ -768,13 +821,13 @@ function referralsReport(db, args) {
     // REFERRAL_CATEGORY_RATES_V1 — ставка может зависеть от группы услуги,
     // поэтому вознаграждение складывается по строкам, а не считается одним
     // процентом от итога источника.
-    const ref = referralRewardPct(rewardByName, r.referral, r.referral_category, r.service_type_id);
+    const ref = referralRewardPct(rewardByName, r.referral, r.referral_category, r.service_type_id, r.referral_id);
     b.reward += referralRewardForLine(ref, line, r.qty);
     b.modes.add(ref.mode);
-    buckets.set(r.referral, b);
+    buckets.set(r.referral_id, b);
   }
-  const rows = [...buckets.values()]
-    .sort((a, b) => b.amount - a.amount)
+  const sorted = [...buckets.values()].sort((a, b) => b.amount - a.amount);
+  const rows = sorted
     .map((b) => {
       const mode = b.modes.size === 1 ? [...b.modes][0] : 'Смешанный';
       // Эффективный процент: что реально вышло по строкам. При смешанных
@@ -785,9 +838,9 @@ function referralsReport(db, args) {
   return {
     columns: ['Источник', 'Категория', 'Режим ставок', 'Услуг', 'Сумма услуг', '% вознаграждения', 'Вознаграждение'],
     rows,
-    // REFERRAL_DETAIL_V1 — ключ строки для кнопки «Детали». У реферала нет id:
-    // и сводка, и расшифровка группируют по ИМЕНИ источника, поэтому ключ — имя.
-    row_ids: rows.map((x) => x[0]),
+    // REFERRAL_DETAIL_V1 — ключ строки для кнопки «Детали»: id источника
+    // (EASYMED_REVIEW crm-marketing-medreps-6). «Детали» передают его как source_id.
+    row_ids: sorted.map((b) => b.id),
   };
 }
 
@@ -810,18 +863,29 @@ function invoicesFullReport(db, args) {
       FROM invoices i
       JOIN patients pt ON pt.id = i.patient_id
       LEFT JOIN branches b ON b.id = i.branch_id
-      LEFT JOIN payers py  ON py.id = pt.payer_id
+      -- INVOICES_FULL_PAYER_V1 — плательщик СЧЁТА, а не карточки пациента: по счёту
+      -- режет фильтр покрытия этого же отчёта (coverageClause), по нему считают
+      -- «Отчёт владельца» и «Тип покрытия» / «Плательщик» в «Общей выручке».
+      -- Приписанный к заводу пациент, оплативший услугу сам, — это «Пациент».
+      LEFT JOIN payers py  ON py.id = i.payer_id
       LEFT JOIN users reg  ON reg.id = i.created_by
      WHERE ${inLocalRange(REVENUE_DATE)}${bf.clause}
      ORDER BY i.created_at DESC
   `).all(from, to, ...bf.params);
+  // INVOICES_FULL_VOID_V1 — отменённый и возвращённый счёт (VOID_STATUSES) остаётся
+  // строкой со своим статусом, но в суммы не входит: денежные клетки пустые (null —
+  // на экране «—», в Excel пустая клетка), и «Итого» под таблицей (reportTotals
+  // складывает только числа) их не считает. Долг — только у счёта, который ещё
+  // должны (OUTSTANDING_STATUSES), как на дашборде.
+  const money = (r, v) => (isVoided(r.status) ? null : round2(v));
   return {
     columns: ['№ счёта', 'Дата', 'Пациент', 'МРН', 'Телефон', 'Филиал', 'Кто платит',
               'Сумма без скидки', 'Скидка', 'Итого', 'Оплачено', 'Остаток / долг',
               'Статус', 'Способ оплаты', 'Дата оплаты', 'Регистратор'],
     rows: rows.map((r) => [r.number || '', r.created, r.patient, r.mrn || '', r.phone || '',
-      r.branch || '', r.payer || 'Пациент', round2(r.subtotal), round2(r.discount),
-      round2(r.total), round2(r.paid), round2(Math.max(r.total - r.paid, 0)),
+      r.branch || '', r.payer || 'Пациент', money(r, r.subtotal), money(r, r.discount),
+      money(r, r.total), money(r, r.paid),
+      money(r, isOutstanding(r.status) ? Math.max(r.total - r.paid, 0) : 0),
       INV_STATUS_RU[r.status] || r.status,
       // GROUP_CONCAT возвращает "cash,card" одной строкой — режем и отдаём в
       // общий с браузером словарь, чтобы оба отчёта «Счета» называли один и тот
@@ -831,21 +895,35 @@ function invoicesFullReport(db, args) {
   };
 }
 
+// EASYMED_REVIEW inventory-procurement-6 — «Поставщик / примечание»: «Принять»
+// (receive_stock_lines) хранит поставщика в sm.supplier_id и пишет пустое примечание,
+// приход по заказу — примечание «PO …» и поставщика в самом заказе. Колонка — имя
+// поставщика (своё у движения, иначе поставщик заказа) и примечание через « · ».
+function procurementSupplierCell(supplier, note) {
+  const s = String(supplier || '').trim();
+  const n = String(note || '').trim();
+  return s && n ? `${s} · ${n}` : (s || n);
+}
+
 function procurementReport(db, args) {
   const { from, to } = resolveRange(db, args);
   const bf = branchFilter(args, 'sm.branch_id');
   const rows = db.prepare(`
     SELECT ${localDate('sm.created_at')} AS date, pr.name AS product, sm.note AS note,
+           COALESCE(su.name, posu.name) AS supplier,
            sm.qty AS qty, sm.unit_cost AS unit_cost
       FROM stock_movements sm
       JOIN products pr ON pr.id = sm.product_id
+      LEFT JOIN suppliers su ON su.id = sm.supplier_id
+      LEFT JOIN purchase_orders po ON sm.reference_type = 'purchase_order' AND po.id = sm.reference_id
+      LEFT JOIN suppliers posu ON posu.id = po.supplier_id
      WHERE sm.kind = 'receive'
        AND ${inLocalRange('sm.created_at')}${bf.clause}
      ORDER BY sm.created_at DESC
   `).all(from, to, ...bf.params);
   return {
     columns: ['Дата', 'Товар', 'Поставщик / примечание', 'Количество', 'Цена за ед.', 'Сумма'],
-    rows: rows.map((r) => [r.date, r.product, r.note || '', r.qty,
+    rows: rows.map((r) => [r.date, r.product, procurementSupplierCell(r.supplier, r.note), r.qty,
       r.unit_cost == null ? null : round2(r.unit_cost),
       round2(r.qty * (r.unit_cost || 0))]),
   };
@@ -868,6 +946,45 @@ function surgeryProfitReport(db, args) {
      GROUP BY vs2.visit_id
   `).all()) consumablesByVisit.set(c.visit_id, Math.max(c.cost, 0));
 
+  // SURGERY_CONSUMABLES_SPLIT_V1 — расходники визита ложатся на его операции ОДИН раз.
+  //
+  // «Списание» на визит (inventory.js dispenseItem) заводит свою строку визита — товар —
+  // и движение склада на неё, а не на строку операции. Поэтому расходники и считаются
+  // по визиту. Раньше вся сумма визита ложилась на КАЖДУЮ операцию визита: две операции
+  // и 200 000 шовного материала давали 200 000 у обеих — 400 000 в «Итого».
+  //
+  // Теперь сумма визита делится поровну между его операциями — всеми живыми строками
+  // операций визита (те же правила строки, что в itemRowsQuery), а не только попавшими
+  // в период и фильтры отчёта: доля строки от выбора не зависит, и визит за всё время
+  // отдаёт свои расходники ровно один раз. Остаток от деления до тийина — последней
+  // строке, чтобы доли сходились с суммой визита.
+  const surgeryItemsByVisit = new Map();
+  for (const l of db.prepare(`
+    SELECT i.visit_id AS visit_id, ii.id AS item_id, COALESCE(s.name, ii.description) AS service
+      FROM invoice_items ii
+      JOIN invoices i ON i.id = ii.invoice_id
+      LEFT JOIN services s ON s.id = ii.service_id
+     WHERE i.visit_id IN (SELECT vs3.visit_id
+                            FROM stock_movements sm
+                            JOIN visit_services vs3 ON vs3.id = sm.reference_id
+                           WHERE sm.kind = 'dispense' AND sm.reference_type = 'visit')
+       AND ${LINE_REVENUE_SQL}
+     ORDER BY ii.id
+  `).all()) {
+    if (!SURGERY_RE.test(l.service || '')) continue;
+    if (!surgeryItemsByVisit.has(l.visit_id)) surgeryItemsByVisit.set(l.visit_id, []);
+    surgeryItemsByVisit.get(l.visit_id).push(l.item_id);
+  }
+  const consumablesShare = (r) => {
+    const total = r.visit_id != null ? (consumablesByVisit.get(r.visit_id) || 0) : 0;
+    if (!total) return 0;
+    const items = surgeryItemsByVisit.get(r.visit_id) || [];
+    const at = items.indexOf(r.item_id);
+    if (items.length <= 1 || at < 0) return total;
+    const each = round2(total / items.length);
+    return at === items.length - 1 ? round2(total - each * (items.length - 1)) : each;
+  };
+
   // SQLite lower() doesn't fold Cyrillic, so the «хирургия» match runs in JS.
   const rows = itemRowsQuery(db, args)
     .filter((r) => SURGERY_RE.test(r.service || ''))
@@ -881,7 +998,7 @@ function surgeryProfitReport(db, args) {
       // Фиксированную ставку (если она задана на услугу) берём из общего
       // расчёта: она за единицу и налогом не режется.
       const surgeonFee = r.doctor_fix != null ? r.doctor_fee : (invoiced - tax) * r.doctor_pct / 100;
-      const products = r.visit_id != null ? (consumablesByVisit.get(r.visit_id) || 0) : 0;
+      const products = consumablesShare(r);   // SURGERY_CONSUMABLES_SPLIT_V1
       const profit = invoiced - tax - surgeonFee - products;
       return [r.patient, r.service, round2(invoiced), r.tax_rate, round2(tax),
               round2(surgeonFee), round2(products), round2(profit),
@@ -1038,7 +1155,7 @@ export function ownerReport(db, args, _user) {
     LEFT JOIN payers py ON py.id = i.payer_id
     LEFT JOIN services s ON s.id = ii.service_id
     LEFT JOIN departments dep ON dep.id = s.department_id
-   WHERE i.status <> 'void'${bf.clause}`;
+   WHERE ${LINE_REVENUE_SQL}${bf.clause}`;   // REPORT_DEPOSIT_LINES_V1
 
   const k = db.prepare(`
     SELECT COALESCE(SUM(ii.total - ${ITEM_DISCOUNT_SQL}), 0) AS revenue, COUNT(ii.id) AS count
@@ -1085,10 +1202,13 @@ export function ownerReport(db, args, _user) {
     monthly.push({ key, label: OWNER_M_RU[d.getUTCMonth()], value: 0 });
   }
   const mIdx = new Map(monthly.map((m, i) => [m.key, i]));
+  // REVENUE_DATE_V1 — месяц ОПЛАТЫ, как у KPI и разбивок выше: по дню выписки
+  // счёт от 30-го, оплаченный 1-го, стоял на графике в одном месяце, а в
+  // «Общей выручке» того же экрана — в другом.
   for (const r of db.prepare(`
-    SELECT ${localMonth('i.created_at')} AS ym,
+    SELECT ${localMonth(REVENUE_DATE)} AS ym,
            SUM(ii.total - ${ITEM_DISCOUNT_SQL}) AS value
-    ${base} AND ${localMonth('i.created_at')} >= ?
+    ${base} AND ${localMonth(REVENUE_DATE)} >= ?
      GROUP BY ym
   `).all(...bf.params, monthly[0].key)) {
     const i = mIdx.get(r.ym);

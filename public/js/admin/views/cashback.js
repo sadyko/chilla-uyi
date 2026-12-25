@@ -15,7 +15,7 @@
 // a second credit if the invoice is re-paid / the function runs twice.
 
 import { supabase } from '../../supabase.js';
-import { currentUser } from '../data.js';
+import { currentUser } from '../data.js?v=fin2';
 
 // Credit cashback for an invoice that has just been fully paid. Returns the
 // credited amount (UZS) or 0 if nothing applied. Never throws — payment must

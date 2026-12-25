@@ -165,7 +165,12 @@ test('clinical-spine tables: all doctor-readable + key write roles wired', () =>
   assert.ok(canWrite('recommended_services', 'insert', 'doctor'));   // doctors order referrals
   assert.ok(canWrite('patient_conditions', 'insert', 'doctor'));     // dx sync from the workspace
   assert.ok(canWrite('patient_guardians', 'insert', 'registrar'));   // written at registration
-  assert.ok(canWrite('patient_deposits', 'insert', 'cashier'));      // cashier accepts deposits
+  // DEPOSIT_RPC_ONLY_V1 — the wallet ledger is money: only the deposit/payment RPCs write it.
+  for (const op of ['insert', 'update', 'delete']) {
+    for (const role of ['admin', 'registrar', 'cashier']) {
+      assert.ok(!canWrite('patient_deposits', op, role), `patient_deposits ${op} closed to ${role}`);
+    }
+  }
   assert.ok(canWrite('consultation_templates', 'insert', 'doctor')); // doctor owns SOAP templates
   assert.ok(canWrite('doctor_consultation_prices', 'insert', 'admin'));
   assert.ok(canWrite('invoice_audit_log', 'insert', 'cashier'));     // cashier logs invoice actions

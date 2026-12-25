@@ -96,6 +96,11 @@ test('115 → 119 одним запуском: данные 1.2.0 не трон�
   const now = snap();
   for (const tb of OLD_TABLES) assert.deepEqual(now[tb], was[tb], tb + ': данные 1.2.0 не тронуты');
   assert.deepEqual(db.prepare('SELECT attached_deposit_id FROM cash_movements').all(), [{ attached_deposit_id: null }]);
+  // Новая программа работает на базе, доведённой до конца (сервер прогоняет миграции при
+  // старте): дальше — и миграции после 119 (122 — отмена депозита без пациента, F1).
+  migrate(db);
+  const after = snap();
+  for (const tb of OLD_TABLES) assert.deepEqual(after[tb], was[tb], tb + ': данные 1.2.0 не тронуты и после 119');
 
   // ---- новая программа: без пациента, потом прикрепить --------------------------------
   const { movement: m } = cashDeposit(db, { amount: 200000, note: 'без карточки' }, CASHIER);

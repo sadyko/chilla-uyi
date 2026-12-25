@@ -194,6 +194,49 @@ test('website_report: полный сценарий — каждый блок п
   assert.equal([...weekdays.values()].reduce((a, b) => a + b, 0), 3);
 });
 
+// EASYMED_REVIEW website-admin-3 — «Заявки» (KPI), конверсия и «Заявки по дням» брали
+// свёртку 'requests', которую форма бампает один раз при приёме и больше не трогает.
+// Разрезы по типам и статусам считают website_requests вживую без спама. Оператор
+// пометил заявку «Спам» — KPI оставался 3, а типы и статусы показывали 2; заявку,
+// которую фильтр счёл спамом, вернули «В работу» — в разрезах она есть, в KPI нет.
+test('website_report: спам, помеченный или снятый сотрудником, — KPI, по дням и разрезы сходятся', () => {
+  const db = freshDb();
+  const report = getRpc('website_report');
+  const update = getRpc('website_request_update');
+  recordBeacon(db, { path: '/uz/', page_type: 'home', ref: '', lang: 'uz' }, { ua: DESKTOP_UA });
+  recordBeacon(db, { path: '/uz/', page_type: 'home', ref: '', lang: 'uz' }, { ua: MOBILE_UA });
+
+  const NOW = Date.now();
+  const send = (name, phone, ip, extra = {}) => handleRequest(db, {
+    type: 'callback', full_name: name, phone, website: '', ts: NOW - 10_000, ...extra,
+  }, { ip, ua: DESKTOP_UA });
+  send('Заявка Один', '+998901112211', '10.0.1.1');
+  const two = send('Заявка Два', '+998901112212', '10.0.1.2');
+  send('Заявка Три', '+998901112213', '10.0.1.3');
+  send('Ловушка', '+998901112214', '10.0.1.4', { website: 'http://trap' });   // фильтр: спам
+  const flagged = db.prepare("SELECT id FROM website_requests WHERE status = 'spam'").get().id;
+
+  const totals = (r) => ({
+    kpi: r.kpis.requests,
+    by_day: r.by_day.reduce((n, d) => n + d.requests, 0),
+    types: r.request_types.reduce((n, x) => n + x.count, 0),
+    statuses: r.request_statuses.reduce((n, x) => n + x.count, 0),
+  });
+
+  assert.deepEqual(totals(report(db, {}, ADMIN)), { kpi: 3, by_day: 3, types: 3, statuses: 3 }, 'до правок');
+
+  update(db, { id: two.id, status: 'spam' }, ADMIN);
+  let r = report(db, {}, ADMIN);
+  assert.deepEqual(totals(r), { kpi: 2, by_day: 2, types: 2, statuses: 2 }, 'оператор пометил заявку «Спам»');
+  assert.equal(r.kpis.conversion_pct, 100, '2 заявки / 2 сессии');
+
+  update(db, { id: flagged, status: 'in_progress' }, ADMIN);
+  r = report(db, {}, ADMIN);
+  assert.deepEqual(totals(r), { kpi: 3, by_day: 3, types: 3, statuses: 3 }, 'заявку из спама вернули в работу');
+  assert.equal(r.kpis.conversion_pct, 150, '3 заявки / 2 сессии');
+  db.close();
+});
+
 // REPORT_ACCESS_V1 — правило W3-R5 («любой вошедший, без гейта по роли») отменено
 // владельцем: отчёты и аналитика открываются только тем, кому выдан раздел.
 test('website_report: только с разделом «Веб-сайт» или админу', () => {
@@ -277,5 +320,6 @@ test('website_report: валидация диапазона — мусорные
   const websiteReport = getRpc('website_report');
   assert.throws(() => websiteReport(db, { from: 'not-a-date', to: '2026-01-01' }, ADMIN));
   assert.throws(() => websiteReport(db, { from: '2026-01-01', to: 'garbage' }, ADMIN));
-  assert.throws(() => websiteReport(db, { from: '2026-02-01', to: '2026-01-01' }, ADMIN), /from/);
+  // EASYMED_REVIEW website-admin-9 — сообщение теперь русский ключ словаря, а не английский текст.
+  assert.throws(() => websiteReport(db, { from: '2026-02-01', to: '2026-01-01' }, ADMIN), /Дата «с» не может быть позже даты «по»/);
 });

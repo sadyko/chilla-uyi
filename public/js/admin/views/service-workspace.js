@@ -10,17 +10,17 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, Avatar, Tag, StatusTag, clear, toast } from '../ui.js';
-import { openServicePickerModal } from './service-picker-modal.js?v=aug17e';
-import { openItemPickerModal } from './item-picker-modal.js?v=billoptin1';   // DISPENSE_ITEM_V1
+import { openServicePickerModal } from './service-picker-modal.js?v=fin2';
+import { openItemPickerModal } from './item-picker-modal.js?v=fin2';   // DISPENSE_ITEM_V1
 import { logPatientActivity } from './activity-log.js';
 import { canDelete as canDeleteRole, patientTabCanEdit } from '../permissions.js';
-import { openAdmissionRegistrarModal } from './admission-modal.js?v=aug17e';
-import { insertRow, currentUser } from '../data.js';   // AURORA_CONSULT_TOOLBAR_V1 + AURORA_CONSULT_TEMPLATES_V1
+import { openAdmissionRegistrarModal } from './admission-modal.js?v=fin2';
+import { insertRow, currentUser } from '../data.js?v=fin2';   // AURORA_CONSULT_TOOLBAR_V1 + AURORA_CONSULT_TEMPLATES_V1
 import { currentClinicId } from '../tenant-tables.js';   // AURORA_CONSULT_TOOLBAR_V1
 import { BRANCH_BUCKET, signedUrl } from '../storage.js?v=aurora20b';   // SLICED2_PRINT_HEADER (dynamic company name + logo)
-import { printableSheet, loadDocSettings } from './doc-settings.js?v=sep04cut';   // UNIFY_PRINT_V1 — ?v=db9 must match in EVERY importer
-import { renderDesignedVariant } from './doc-variants.js?v=docroom1';   // WYSIWYG_BLANK_V1 — stateless renderer, own ?v is safe (STAMP_ONLY_V1)
-import { openVitalsDialog } from './patient-card.js?v=depacc2';   // CARD_SPEC_V1 — same URL as admin.js (one instance)
+import { printableSheet, loadDocSettings } from './doc-settings.js?v=fin2';   // UNIFY_PRINT_V1 — ?v=db9 must match in EVERY importer
+import { renderDesignedVariant } from './doc-variants.js?v=fin2';   // WYSIWYG_BLANK_V1 — stateless renderer, own ?v is safe (STAMP_ONLY_V1)
+import { openVitalsDialog } from './patient-card.js?v=fin2';   // CARD_SPEC_V1 — same URL as admin.js (one instance)
 import { serviceGroupLabel } from './service-group.js?v=aug17e';   // SERVICE_GROUPS_V1 — chips must survive a NULL type_id
 
 // AURORA_REAL_VITALS_V1 — the vitals strip is filled async from patient_vitals (see vitalsStrip / loadVitals).
@@ -154,8 +154,9 @@ export function renderServiceWorkspace(container, { onNavigate, payload }) {
         visitId:        p.__service?.visitId || null,
         patient:        p,
     };
-    // Reset the per-workspace cache so a navigation away + back can't show
-    // someone else's history while we re-hydrate.
+    // WS_TAB_STATE_V1 — this tab's own state (a re-render gets a fresh one), so
+    // another open tab can never show or save someone else's history.
+    const wsState = ctx.ws = newWsState();
     wsState.payload = null;
     wsState.saved = false;
     wsState.docSections = new Set(DOC_SECTIONS_DEFAULT);   // WS_FLEX_DOC_V1
@@ -223,7 +224,7 @@ export function renderServiceWorkspace(container, { onNavigate, payload }) {
     // across all visits) and paint it into the left-column EMR card.
     wsState.emr = null;
     wsState.emrFilter = 'all';
-    loadPatientEmr(p).then(() => paintEmr());
+    loadPatientEmr(p, wsState).then(() => paintEmr(wsState));
 }
 
 // ---------------------------------------------------------------------------
@@ -318,6 +319,7 @@ function vitalChip(label, value, unit, status) {
 // AURORA_EMR_BTN_V1 — «Карта приёмов» opens the patient's previous completed services
 // (grouped Все/Услуги/Лаб/Диаг via loadPatientEmr/paintEmr) in a popup from the action bar.
 function openEmrModal(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const overlay = h('div', { class: 'modal', style: { zIndex: '140' } });
     const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
     const onKey = (e) => { if (e.key === 'Escape') close(); };
@@ -329,17 +331,17 @@ function openEmrModal(ctx) {
                 h('span', { class: 'muted', style: { fontSize: '12px', fontWeight: '400', marginLeft: '8px' } }, 'выберите результат → «Вставить в документ»')),
             h('button', { class: 'modal-close', type: 'button', onclick: close }, '×')),
         h('div', { class: 'segmented', 'data-emr-tabs': '', style: { margin: '12px 14px 0', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)' } },
-            emrTabBtn('all',         'Все'),
-            emrTabBtn('services',    'Услуги'),
-            emrTabBtn('labs',        'Лаб.'),
-            emrTabBtn('diagnostics', 'Диаг.'),
+            emrTabBtn('all',         'Все', wsState),
+            emrTabBtn('services',    'Услуги', wsState),
+            emrTabBtn('labs',        'Лаб.', wsState),
+            emrTabBtn('diagnostics', 'Диаг.', wsState),
         ),
         h('div', { class: 'modal-body', 'data-emr-body': '', style: { padding: '0', maxHeight: '60vh', overflowY: 'auto' } },
             h('div', { class: 'muted', style: { padding: '14px 16px', fontSize: '12.5px' } }, 'Загрузка…'),
         ),
     ));
     document.body.appendChild(overlay);
-    if (wsState.emr) paintEmr(); else loadPatientEmr(ctx.patient).then(() => paintEmr());
+    if (wsState.emr) paintEmr(wsState); else loadPatientEmr(ctx.patient, wsState).then(() => paintEmr(wsState));
 }
 
 function leftColumn(ctx) {
@@ -415,6 +417,7 @@ function diagnosisCard(ctx) {
 
 // --- ServicesCard «Услуги приёма» -----------------------------------------
 function servicesCard(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     return h('div', { class: 'card' },
         h('div', { class: 'card-header' },
             h('h3', { style: { margin: 0 } }, Icon('Flask', { size: 15 }), ' Услуги приёма',
@@ -423,7 +426,7 @@ function servicesCard(ctx) {
                 // SVC_WIZARD_V1 — open the full booking wizard (chips + СМЕТА + Оплата/Кто платит/Подтверждение),
                 // patient pre-attached. No onPick → the wizard creates the visit + invoice itself.
                 patient: ctx.patient,
-                onBooked: () => { try { loadPatientEmr(ctx.patient).then(() => paintEmr()); } catch (e) {} },
+                onBooked: () => { try { loadPatientEmr(ctx.patient, wsState).then(() => paintEmr(wsState)); } catch (e) {} },
             }) }, Icon('Plus', { size: 12 }), ' Добавить'),
         ),
         h('div', { 'data-own-services-list': '', style: { padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '6px' } }),
@@ -497,6 +500,7 @@ function prescriptionsClinicCard(ctx) {
 // Mirrors visit-modal loadServices but filtered to item lines + keyed on
 // ctx.visitId. Stored on wsState.dispensed.
 async function loadDispensedItems(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     wsState.dispensed = [];
     if (!ctx.visitId) return;
     const { data, error } = await supabase
@@ -524,6 +528,7 @@ async function loadDispensedItems(ctx) {
 // paintPrescriptions: empty-state + one row per dispensed line with a Void
 // action. Free-text item name rendered via h() text node (auto-escaped).
 function paintDispensed(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const listEl = ctx.container?.querySelector('[data-dispensed-list]');
     if (!listEl) return;
     clear(listEl);
@@ -592,7 +597,7 @@ async function voidDispensedItemWs(ctx, it) {
     }
 }
 
-function emrTabBtn(id, label) {
+function emrTabBtn(id, label, wsState) {
     return h('button', {
         type: 'button',
         'data-emr-tab': id,
@@ -602,7 +607,7 @@ function emrTabBtn(id, label) {
             if (!root) return;
             root.querySelectorAll('[data-emr-tab]').forEach(b => b.classList.toggle('on', b === ev.currentTarget));
             wsState.emrFilter = id;
-            paintEmr();
+            paintEmr(wsState);
         },
     }, label);
 }
@@ -614,16 +619,19 @@ function emrTabBtn(id, label) {
 // / prescriptions) and folds it into the document.
 // ---------------------------------------------------------------------------
 function installA4FocusTracker(ctx) {
-    if (ctx.container.__a4FocusBound) return;
-    ctx.container.__a4FocusBound = true;
-    ctx.container.addEventListener('focusin', (e) => {
+    const root = ctx.container;
+    root.__a4Ctx = ctx;   // WS_TAB_STATE_V1 — a re-render into the same tab root re-targets the bound listener
+    if (root.__a4FocusBound) return;
+    root.__a4FocusBound = true;
+    root.addEventListener('focusin', (e) => {
         const el = e.target.closest && e.target.closest('.a4-input');
-        if (el) wsState.lastA4 = el;
+        if (el) wsOf(root.__a4Ctx).lastA4 = el;
     });
 }
 // Resolve the insert target: explicit field -> that section; else last-focused;
 // else the first .a4-input. Returns the contentEditable element or null.
 function a4Target(ctx, field) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (field) {
         const el = ctx.container.querySelector(`.a4-input[data-field="${field}"]`);
         if (el) return el;
@@ -673,6 +681,7 @@ function _pastePickField(ctx, html, defaultField, okMsg) {
 }
 
 function a4InsertHtml(ctx, html, field, okMsg) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const el = a4Target(ctx, field);
     if (!el) { toast('Не найдено поле для вставки', 'fail'); return; }
     const needsBreak = (el.innerHTML || '').trim().length > 0;
@@ -711,6 +720,7 @@ function glyph(ch) { return h('span', { style: { fontSize: '13px' } }, ch); }
 // A2.3 rich-text + auto-insert toolbar. Formatting buttons fire on MOUSEDOWN
 // with preventDefault so the contentEditable keeps its selection/focus.
 function fmtToolbar(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     installA4FocusTracker(ctx);
     const exec = (cmd, val = null) => (e) => {
         e.preventDefault();
@@ -777,6 +787,7 @@ function fmtToolbar(ctx) {
 // --- Auto-insert: build formatted HTML from LIVE left-panel data -----------
 // Диагноз -> primary_diagnosis band. Source: wsState.payload.diagnoses[].
 function insertDxBlock(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const list = wsState.payload?.diagnoses || [];
     if (!list.length) { toast('Раздел пуст', 'warn'); return; }
     const rows = list.map(d => {
@@ -788,6 +799,7 @@ function insertDxBlock(ctx) {
 }
 // Рекомендации -> recommendations_text section. Source: wsState.recommendations[].
 function insertRecsBlock(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const list = wsState.recommendations || [];
     if (!list.length) { toast('Раздел пуст', 'warn'); return; }
     const rows = list.map(r => {
@@ -799,6 +811,7 @@ function insertRecsBlock(ctx) {
 }
 // Рецепт -> therapy_text section. Source: wsState.payload.prescriptions[].
 function insertRxBlock(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const list = wsState.payload?.prescriptions || [];
     if (!list.length) { toast('Раздел пуст', 'warn'); return; }
     const rows = list.map((rx) => {
@@ -815,7 +828,8 @@ function insertRxBlock(ctx) {
 // exist). collectFields/applyFields bridge innerHTML <-> notes JSON.
 // ---------------------------------------------------------------------------
 function a4Section(ctx, { sec, ru, uz, field, ph }) {
-    return h('div', { class: 'a4-sec' + (wsSectionOn(sec) ? '' : ' a4-sec-off'), 'data-sec': sec, style: { position: 'relative' } },
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
+    return h('div', { class: 'a4-sec' + (wsSectionOn(sec, wsState) ? '' : ' a4-sec-off'), 'data-sec': sec, style: { position: 'relative' } },
         h('button', { class: 'a4-sec-add', type: 'button', onclick: () => wsAddSection(ctx, sec) }, '+ Добавить: ' + ru),
         h('span', { class: 'a4-sec-tag' }, `${ru} · ${uz}`),
         h('button', { class: 'a4-sec-x', type: 'button', title: 'Убрать раздел', onclick: () => wsRemoveSection(ctx, sec) }, '×'),
@@ -829,6 +843,7 @@ function a4Section(ctx, { sec, ru, uz, field, ph }) {
 // Reset-on-edit hook: clear the error ring, and if a required section is
 // edited after a successful save, flip wsState.saved back to false.
 function onA4Edit(ctx, sec) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const secEl = ctx.container.querySelector(`.a4-sec[data-sec="${sec}"]`);
     secEl?.classList.remove('a4-err');
     if (['complaints', 'exam', 'recommendations'].includes(sec) && wsState.saved) {
@@ -839,6 +854,7 @@ function onA4Edit(ctx, sec) {
 }
 
 function soapForm(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const p   = ctx.patient || {};
     const svc = p.__service || {};
     const patientName = `${p.lastName || ''} ${p.firstName || ''} ${p.middle || ''}`.trim() || p.fullName || 'Пациент';
@@ -1010,7 +1026,7 @@ function soapForm(ctx) {
                 // DX_PLAIN_SECTION_V1 — Диагноз looks like every other box (standard
                 // a4-sec band, not the dark a4-dx banner); the single МКБ-10 button below
                 // remains the structured picker.
-                h('div', { class: 'a4-sec' + (wsSectionOn('diagnosis') ? '' : ' a4-sec-off'), 'data-sec': 'diagnosis', style: { position: 'relative' } },
+                h('div', { class: 'a4-sec' + (wsSectionOn('diagnosis', wsState) ? '' : ' a4-sec-off'), 'data-sec': 'diagnosis', style: { position: 'relative' } },
                     h('button', { class: 'a4-sec-add', type: 'button', onclick: () => wsAddSection(ctx, 'diagnosis') }, '+ Добавить: ДИАГНОЗ'),
                     h('span', { class: 'a4-sec-tag' }, 'ДИАГНОЗ · TASHXIS'),
                     h('button', { class: 'a4-sec-x', type: 'button', title: 'Убрать раздел', onclick: () => wsRemoveSection(ctx, 'diagnosis') }, '×'),
@@ -1114,6 +1130,7 @@ function conditionsCard(ctx) {
 // WS_FULLWIDTH_V1 — slim top bar (replaces the right sidebar): patient summary line +
 // Подсказки/Черновики/История as toggle buttons that reveal a collapsible body (keeps paintRtab).
 function topBar(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const p = ctx.patient || {};
     const name = `${p.lastName || ''} ${p.firstName || ''} ${p.middle || ''}`.trim() || p.fullName || 'Пациент';
     const chip = (label, value) => h('span', { class: 'ws-topchip' }, h('b', null, label + ': '), value);
@@ -1186,6 +1203,7 @@ function rightColumn(ctx) {
 }
 
 function rtabBtn(ctx, id, label) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     return h('button', {
         type: 'button', 'data-rtab': id,
         class: (wsState.rtab === id) ? 'on' : '',
@@ -1200,6 +1218,7 @@ function rtabBtn(ctx, id, label) {
 
 // Repaint the active right-column tab body.
 function paintRtab(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const body = ctx.container.querySelector('[data-rtab-body]');
     if (!body) return;
     clear(body);
@@ -1280,6 +1299,7 @@ async function resolveWsDoctorId(ctx) {
 // inpatient / registrator desk picks up. Uses the request_admission SECURITY DEFINER RPC because
 // a plain doctor cannot insert into admissions directly (RLS is admin-only).
 async function openHospitalizationRequestModal(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const patientId = ctx.patient?.id;
     if (!patientId) { toast('Нет контекста пациента.', 'fail'); return; }
     const doctorId = await resolveWsDoctorId(ctx);
@@ -1618,18 +1638,29 @@ function noteInRecommendations(ctx, html) {
 // services join service_types), bucketed by type into Services / Labs /
 // Diagnostics. Lab results, when present, fold under the matching order.
 // ---------------------------------------------------------------------------
-async function loadPatientEmr(patient) {
+async function loadPatientEmr(patient, wsState) {
     const patientId = patient?.id || patient?.patientId;
     if (!patientId) { wsState.emr = { services: [], labs: [], diagnostics: [] }; return; }
+    // EASYMED_REVIEW doctor-workspace-8 — /api/db не знает ни visits!inner(...), ни фильтра
+    // по колонке связи (visits.patient_id): прежний запрос всегда отвечал 400, и прошлых
+    // анализов пациента в карте не было. Сперва визиты пациента, потом их услуги.
+    const { data: visits, error: vErr } = await supabase
+        .from('visits').select('id').eq('patient_id', patientId);
+    const visitIds = (visits || []).map(v => v.id);
+    if (vErr || !visitIds.length) {
+        if (vErr) console.warn('[workspace EMR] load failed:', vErr.message);
+        wsState.emr = { services: [], labs: [], diagnostics: [] };
+        return;
+    }
     const { data, error } = await supabase
         .from('visit_services')
         .select(`
             id, status, quantity, unit_price, total, created_at, visit_id, service_id, doctor_id,
             services(name, code, type_id, service_types(name), departments(kind)),
             users:doctor_id(full_name, specialty),
-            visits!inner(visit_date, patient_id)
+            visits(visit_date, patient_id)
         `)
-        .eq('visits.patient_id', patientId)
+        .in('visit_id', visitIds)
         .eq('status', 'completed')
         .order('created_at', { ascending: false })
         .limit(200);
@@ -1668,7 +1699,7 @@ async function loadPatientEmr(patient) {
     wsState.emr = { services, labs, diagnostics };
 }
 
-function paintEmr() {
+function paintEmr(wsState) {
     if (!wsState.payload && !wsState.emr) return;
     // The body lives inside the workspace container that's still mounted.
     const body = document.querySelector('[data-emr-body]');
@@ -1737,11 +1768,11 @@ function paintEmr() {
             body.appendChild(h('div', { class: 'muted', style: { padding: '10px 14px', fontSize: '11.5px' } }, 'Нет'));
             continue;
         }
-        g.rows.forEach(r => body.appendChild(emrRow(r, accent, g.id)));
+        g.rows.forEach(r => body.appendChild(emrRow(r, accent, g.id, wsState)));
     }
 }
 
-function emrRow(r, accent, groupId) {
+function emrRow(r, accent, groupId, wsState) {
     const d = r.visitDate ? new Date(r.visitDate) : null;
     const dateLabel = d && !isNaN(d.getTime())
         ? d.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: '2-digit' })
@@ -1750,8 +1781,8 @@ function emrRow(r, accent, groupId) {
         role: 'button',
         tabindex: '0',
         title: 'Открыть заключение / результаты',
-        onclick: () => openEmrResultModal(r, groupId),
-        onkeydown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openEmrResultModal(r, groupId); } },
+        onclick: () => openEmrResultModal(r, groupId, wsState),
+        onkeydown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openEmrResultModal(r, groupId, wsState); } },
         onmouseenter: (ev) => { ev.currentTarget.style.background = 'var(--ink-25)'; },
         onmouseleave: (ev) => { ev.currentTarget.style.background = 'transparent'; },
         style: {
@@ -1789,7 +1820,7 @@ function emrRow(r, accent, groupId) {
 // Result modal: opens the conclusion (SOAP) for a service row, or the lab
 // parameters for a labs / diagnostics row. Both paths share the same shell.
 // ---------------------------------------------------------------------------
-async function openEmrResultModal(row, groupId) {
+async function openEmrResultModal(row, groupId, wsState) {
     const overlay = h('div', { class: 'modal', style: { zIndex: '140' } });
     const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
     const onKey = (e) => { if (e.key === 'Escape') close(); };
@@ -1854,6 +1885,7 @@ async function openEmrResultModal(row, groupId) {
 // wsState.emr.diagnostics (just different titles/icons/insert targets).
 // ---------------------------------------------------------------------------
 async function openStudyHistoryModal(ctx, mode) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const META = {
         func: { title: 'Функциональные исследования', icon: 'Activity', bucket: 'diagnostics' },
         rad:  { title: 'Лучевая диагностика',         icon: 'Scan',     bucket: 'diagnostics' },
@@ -2103,7 +2135,21 @@ async function fillLabResults(body, row) {
 // click only writes (no extra read round-trip).
 // ===========================================================================
 const DRAFT_TAG = '__service_workspace_v1';
-const wsState = { payload: null, recommendations: [], emr: null, emrFilter: 'all', saved: false, rtab: 'hints', lastA4: null, dispensed: [], docType: 'conclusion', blank: false, diagImages: [] };  // RX_SEPARATE_V1 · DIAG_IMAGES_V1
+// WS_TAB_STATE_V1 — every open workspace tab keeps its OWN state object on its ctx
+// (ctx.ws). The shell switches back to an open tab WITHOUT re-rendering it, so a
+// single module-level object let a tab the doctor returned to save, sign and archive
+// the payload (diagnoses, prescriptions, history, images) of the patient opened
+// last. There is deliberately no module-level `wsState`: each function that needs
+// it binds `const wsState = wsOf(ctx)` (or receives it as a parameter), so it can
+// only ever see its own tab — also after an await, when another tab may be active.
+function newWsState() {
+    return { payload: null, recommendations: [], emr: null, emrFilter: 'all', saved: false, rtab: 'hints', lastA4: null, dispensed: [], docType: 'conclusion', blank: false, diagImages: [] };  // RX_SEPARATE_V1 · DIAG_IMAGES_V1
+}
+function wsOf(ctx) {
+    if (!ctx) return newWsState();   // read-only template preview (no tab): a throwaway state
+    if (!ctx.ws) ctx.ws = newWsState();
+    return ctx.ws;
+}
 // AURORA_CONSULT_TEMPLATES_V1 — template library («Шаблоны заключений») module state + helpers.
 // In-memory cache of the last load (re-initialised on each openTemplateLibraryModal call).
 let tplState = { rows: [], filter: 'all', q: '', selId: null, mode: 'view', draft: null };
@@ -2158,6 +2204,7 @@ function collectFields(ctx) {
 }
 
 function applyFields(ctx, fields) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     try { setTimeout(() => renderBlank(ctx), 0); } catch (e) {}   // WYSIWYG_BLANK_V1
     if (!fields) return;
     const root = ctx.container;
@@ -2180,7 +2227,7 @@ function applyFields(ctx, fields) {
     }
     // WS_FLEX_DOC_V1 — reveal any section that has saved content on re-open.
     try {
-        ensureDocSections();
+        ensureDocSections(wsState);
         for (const sdef of DOC_SECTIONS) {
             const v = fields[sdef.field];
             if (v != null && String(v).trim()) wsState.docSections.add(sdef.sec);
@@ -2235,6 +2282,7 @@ async function readPayload(ctx) {
 }
 
 async function writePayload(ctx, payload, extraUpdate = {}) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!ctx.visitServiceId) return false;
     const { error } = await supabase.from('visit_services')
         .update({ notes: JSON.stringify(payload), ...extraUpdate })
@@ -2245,6 +2293,7 @@ async function writePayload(ctx, payload, extraUpdate = {}) {
 }
 
 async function hydrateWorkspace(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     try {
         const payload = await readPayload(ctx);
         wsState.payload = payload;
@@ -2272,6 +2321,7 @@ async function hydrateWorkspace(ctx) {
 // ---------------------------------------------------------------------------
 // RX_IN_FORM_V1 — render prescriptions as a read-only table on the editable sheet.
 function paintRxDoc(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const els = ctx.container ? ctx.container.querySelectorAll('[data-rx-doc]') : null;
     if (!els || !els.length) return;
     const list = (wsState.payload && wsState.payload.prescriptions || []).filter(r => r && r.name);
@@ -2299,6 +2349,7 @@ function paintRxDoc(ctx) {
 }
 
 function paintPrescriptions(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     try { setTimeout(() => renderBlank(ctx), 0); } catch (e) {}   // WYSIWYG_BLANK_V1
     try { paintRxDoc(ctx); } catch (e) {}   // RX_IN_FORM_V1
     const listEl = ctx.container?.querySelector('[data-prescriptions-list]');
@@ -2338,6 +2389,7 @@ function paintPrescriptions(ctx) {
 }
 
 function openPrescriptionDialog(ctx, editIndex) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const existing = (editIndex != null) ? (wsState.payload?.prescriptions || [])[editIndex] : null;
 
     const overlay = h('div', { class: 'modal', style: { zIndex: '130' } });
@@ -2430,6 +2482,7 @@ function openPrescriptionDialog(ctx, editIndex) {
 }
 
 async function removePrescription(ctx, index) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const payload = wsState.payload || await readPayload(ctx);
     const items = Array.isArray(payload.prescriptions) ? payload.prescriptions : [];
     const entry = items[index];
@@ -2448,6 +2501,7 @@ async function removePrescription(ctx, index) {
 // the list re-renders here in the Plan block as well as on the patient card.
 // ---------------------------------------------------------------------------
 async function loadRecommendations(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!ctx.patient?.id) { wsState.recommendations = []; return; }
     console.debug('[workspace] loadRecommendations for patient', ctx.patient.id);
     let { data, error } = await supabase
@@ -2485,6 +2539,7 @@ async function loadRecommendations(ctx) {
 }
 
 function paintRecommendations(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     try { setTimeout(() => renderBlank(ctx), 0); } catch (e) {}   // WYSIWYG_BLANK_V1
     // PAPER_RECS_DUAL_V1 — «Рекомендации» card now lives in BOTH the side panel and the
     // document tools; paint every list instance (querySelector only found the first).
@@ -2541,6 +2596,7 @@ function paintRecommendations(ctx) {
 }
 
 async function removeWorkspaceRec(ctx, id) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!confirm('Удалить эту рекомендацию?')) return;
     // Snapshot the row before flipping its status so the log shows what
     // was cancelled, not just a bare id.
@@ -2603,6 +2659,7 @@ function openPatientDoc(ctx, d) {
 }
 
 function paintHistoryList(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const body = ctx.container.querySelector('[data-history-body]');
     if (!body) return;
     const history = wsState.payload?.history || [];
@@ -2739,11 +2796,12 @@ const DOC_SECTIONS = [
     { sec: 'recommendations', label: 'Рекомендации',     field: 'recommendations_text' },
 ];
 const DOC_SECTIONS_DEFAULT = [];   // SECTIONS_ON_DEMAND_V1 — EVERY section (incl. Жалобы/Осмотр/Диагноз) starts collapsed as «+ Добавить: …» and opens on press; drafts with content re-open their sections on load
-function ensureDocSections() { if (!wsState.docSections) wsState.docSections = new Set(DOC_SECTIONS_DEFAULT); }
-function wsSectionOn(sec) { return wsState.docSections ? wsState.docSections.has(sec) : DOC_SECTIONS_DEFAULT.includes(sec); }
-function wsAddSection(ctx, sec) { ensureDocSections(); wsState.docSections.add(sec); syncSections(ctx); }
-function wsRemoveSection(ctx, sec) { ensureDocSections(); wsState.docSections.delete(sec); syncSections(ctx); }
+function ensureDocSections(wsState) { if (!wsState.docSections) wsState.docSections = new Set(DOC_SECTIONS_DEFAULT); }
+function wsSectionOn(sec, wsState) { return wsState.docSections ? wsState.docSections.has(sec) : DOC_SECTIONS_DEFAULT.includes(sec); }
+function wsAddSection(ctx, sec) { const wsState = wsOf(ctx); ensureDocSections(wsState); wsState.docSections.add(sec); syncSections(ctx); }
+function wsRemoveSection(ctx, sec) { const wsState = wsOf(ctx); ensureDocSections(wsState); wsState.docSections.delete(sec); syncSections(ctx); }
 function wsMoveSection(ctx, field, dir) {   // WS_REORDER_V1
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!wsState.sectionOrder) wsState.sectionOrder = DOC_SECTIONS.map(sd => sd.field);
     const arr = wsState.sectionOrder;
     const i = arr.indexOf(field); if (i < 0) return;
@@ -2753,8 +2811,9 @@ function wsMoveSection(ctx, field, dir) {   // WS_REORDER_V1
     if (wsState.blank) { try { renderBlank(ctx); } catch (e) {} } else { try { setupA4Pagination(ctx.container); } catch (e) {} }
 }
 function syncSections(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const root = ctx.container; if (!root) return;
-    ensureDocSections();
+    ensureDocSections(wsState);
     for (const sdef of DOC_SECTIONS) {
         const el = root.querySelector('[data-sec="' + sdef.sec + '"]');
         if (el) el.classList.toggle('a4-sec-off', !wsState.docSections.has(sdef.sec));
@@ -2765,7 +2824,8 @@ function syncSections(ctx) {
     if (wsState.blank) { try { renderBlank(ctx); } catch (e) {} }
 }
 function paintSectionManager(ctx, bar) {
-    ensureDocSections(); clear(bar);
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
+    ensureDocSections(wsState); clear(bar);
     bar.appendChild(h('span', { style: { fontSize: '11px', fontWeight: 700, color: 'var(--ink-500)', textTransform: 'uppercase', letterSpacing: '0.04em', marginRight: '2px' } }, 'Разделы'));
     for (const sdef of DOC_SECTIONS) {
         if (!wsState.docSections.has(sdef.sec)) continue;
@@ -2791,6 +2851,7 @@ function wsSectionManager(ctx) {
 // The validating «Сохранить» path. Validates required sections, marks
 // wsState.saved=true, flips the button label.
 async function handleSave(ctx, btnEl) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const root = ctx.container;
     root.querySelectorAll('.a4-sec.a4-err').forEach(s => s.classList.remove('a4-err'));
     const missing = [];
@@ -2799,7 +2860,7 @@ async function handleSave(ctx, btnEl) {
         const secEl = root.querySelector(`.a4-sec[data-sec="${r.sec}"]`);
         const input = secEl?.querySelector('.a4-input');
         const txt = (input?.innerText || '').trim();
-        if (!txt) { missing.push(r.label); try { if (!wsSectionOn(r.sec)) wsAddSection(ctx, r.sec); } catch (e) {} secEl?.classList.add('a4-err'); if (!firstBad) firstBad = secEl; }   // SECTIONS_ON_DEMAND_V1 — auto-open collapsed required sections on failed save
+        if (!txt) { missing.push(r.label); try { if (!wsSectionOn(r.sec, wsState)) wsAddSection(ctx, r.sec); } catch (e) {} secEl?.classList.add('a4-err'); if (!firstBad) firstBad = secEl; }   // SECTIONS_ON_DEMAND_V1 — auto-open collapsed required sections on failed save
     }
     if (missing.length) {
         wsState.saved = false;
@@ -2818,6 +2879,7 @@ async function handleSave(ctx, btnEl) {
 // поля (и сам показывает, чего не хватает); если сохранение не прошло —
 // финализация не запускается.
 async function tryFinish(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!wsState.saved) {
         const btn = ctx.container ? ctx.container.querySelector('[data-save-btn]') : null;
         try { await handleSave(ctx, btn); } catch (e) { /* handleSave/handleSaveDraft уже показали ошибку */ }
@@ -2849,6 +2911,7 @@ const ICD_SEED = [
 ];
 
 function paintDiagnoses(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const list = ctx.container?.querySelector('[data-dx-list]');
     const items = wsState.payload?.diagnoses || [];
     const countEl = ctx.container?.querySelector('[data-dx-count]');
@@ -2874,18 +2937,22 @@ function paintDiagnoses(ctx) {
 
 // Mirror the main diagnosis into the legacy primary_diagnosis band + icd10.
 function syncDiagnosisToDoc(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     try { setTimeout(() => renderBlank(ctx), 0); } catch (e) {}   // WYSIWYG_BLANK_V1
     const main = (wsState.payload?.diagnoses || []).find(d => d.type === 'main');
     // DX_SAVE_FIX_V1 — the diagnosis section starts collapsed; collectFields skips collapsed
     // sections, so a picked diagnosis got dropped on save. Open the section when a dx is set.
-    if (main) { ensureDocSections(); if (!wsState.docSections.has('diagnosis')) { wsState.docSections.add('diagnosis'); try { syncSections(ctx); } catch (e) {} } }
+    if (main) { ensureDocSections(wsState); if (!wsState.docSections.has('diagnosis')) { wsState.docSections.add('diagnosis'); try { syncSections(ctx); } catch (e) {} } }
     const band = ctx.container?.querySelector('.a4-input[data-field="primary_diagnosis"]');
-    if (band) band.innerHTML = main ? `${main.code} — ${main.name}` : '';
+    // STORED_XSS_HARDEN_V1 — the name comes from visit_services.notes (manual МКБ entry;
+    // nurse/lab/registrar can write notes too): text only, never markup.
+    if (band) band.textContent = main ? `${main.code} — ${main.name}` : '';
     const icd = ctx.container?.querySelector('[data-field="icd10"]');
     if (icd && 'value' in icd) icd.value = main ? (main.code || '') : '';
 }
 
 async function addDiagnosis(ctx, { code, name, type }) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const payload = wsState.payload || await readPayload(ctx);
     if (!Array.isArray(payload.diagnoses)) payload.diagnoses = [];
     if (type === 'main') payload.diagnoses.forEach(d => { if (d.type === 'main') d.type = 'concomitant'; });
@@ -2913,6 +2980,7 @@ async function syncDiagnosisToConditions(ctx, { code, name }) {
 }
 
 async function removeDiagnosis(ctx, idx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const payload = wsState.payload || await readPayload(ctx);
     if (!Array.isArray(payload.diagnoses)) return;
     const removed = payload.diagnoses[idx];
@@ -2930,6 +2998,7 @@ async function removeDiagnosis(ctx, idx) {
 
 // МКБ-10 picker modal.
 function openDiagnosisModal(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const existing = wsState.payload?.diagnoses || [];
     let selectedType = existing.some(d => d.type === 'main') ? 'concomitant' : 'main';
 
@@ -3104,7 +3173,7 @@ function scopePill(scope) {
 }
 
 function tplBlankBody(dt) { const o = {}; for (const k of tplTypeOf(dt).keys) o[k] = ''; return o; }
-function tplEmptyDraft() { const dt = (typeof wsState !== 'undefined' && wsState.docType === 'diag') ? 1 : 0; return { id: null, name: '', scope: 'private', doc_type: dt, body: tplBlankBody(dt) }; }
+function tplEmptyDraft(wsState) { const dt = (typeof wsState !== 'undefined' && wsState.docType === 'diag') ? 1 : 0; return { id: null, name: '', scope: 'private', doc_type: dt, body: tplBlankBody(dt) }; }
 function tplDraftFrom(t) {
     const body = tplBlankBody(t.doc_type);
     for (const k of tplTypeOf(t.doc_type).keys) body[k] = (t.body && t.body[k]) || '';
@@ -3119,6 +3188,7 @@ function tplCollectDocBody(ctx, dt) {
 }
 
 function openTemplateLibraryModal(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     tplState = { rows: [], filter: 'all', q: '', selId: null, mode: 'view', draft: null };
 
     const backdrop = h('div', { class: 'modal-backdrop' });
@@ -3143,7 +3213,7 @@ function openTemplateLibraryModal(ctx) {
             } }, ru));
 
     const newBtn = h('button', { class: 'btn btn-outline btn-sm', type: 'button',
-        onclick: () => { tplState.mode = 'new'; tplState.draft = tplEmptyDraft(); paintDetail(); paintFoot(); } },
+        onclick: () => { tplState.mode = 'new'; tplState.draft = tplEmptyDraft(wsState); paintDetail(); paintFoot(); } },
         Icon('Plus', { size: 14 }), ' Новый шаблон');
 
     const card = h('div', { class: 'modal-card tplm-card' },
@@ -3393,6 +3463,7 @@ function openTemplateLibraryModal(ctx) {
 
 // --- Own services (payload.services[] — display-only additive key) --------
 function paintOwnServices(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const list = ctx.container?.querySelector('[data-own-services-list]');
     const items = wsState.payload?.services || [];
     const countEl = ctx.container?.querySelector('[data-own-svc-count]');
@@ -3415,6 +3486,7 @@ function paintOwnServices(ctx) {
 }
 
 async function addOwnService(ctx, svc) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!svc) return;
     // AURORA_SVC_SYNC_V1 — create a REAL visit_services line so the service shows on the patient
     // card (Услуги/Визиты) and the invoice. Consultation pseudo-services carry a
@@ -3446,6 +3518,7 @@ async function addOwnService(ctx, svc) {
 }
 
 async function removeOwnService(ctx, idx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const payload = wsState.payload || await readPayload(ctx);
     if (!Array.isArray(payload.services)) return;
     const removed = payload.services[idx];
@@ -3473,6 +3546,7 @@ async function pauseAndLeave(ctx) {
 // new draft (or signing) wipes any prior drafts so the list stays clean.
 // ---------------------------------------------------------------------------
 async function handleSaveDraft(ctx, opts = {}) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!ctx.visitServiceId) { toast('Услуга не привязана — откройте из «Мои услуги».', 'fail'); return false; }
     const fields = collectFields(ctx);
     const entry  = { kind: 'draft', savedAt: new Date().toISOString(), fields };
@@ -3494,6 +3568,7 @@ async function handleSaveDraft(ctx, opts = {}) {
 // outstanding draft is auto-pruned (signed snapshot supersedes it).
 // ---------------------------------------------------------------------------
 async function handleSignFinalize(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!ctx.visitServiceId) { toast('Услуга не привязана — откройте из «Мои услуги».', 'fail'); return; }
     const fields = collectFields(ctx);
     // CLINICAL_SIGN_GATE_V1 — warn before signing an empty document.
@@ -3505,7 +3580,10 @@ async function handleSignFinalize(ctx) {
     // may amend; every version is stamped with its signer + timestamp.
     const _prevSigned = (((wsState.payload && wsState.payload.history) || []).filter(e => e.kind === 'signed'));
     const _last = _prevSigned.length ? _prevSigned[_prevSigned.length - 1] : null;
-    const _isOwner = _actor.is_super_admin === true || (_actor.is_admin === true && !!_actor.company_id);
+    // EASYMED_REVIEW doctor-workspace-10 — клиника в этой программе одна, и у вошедшего нет
+    // company_id (publicUser): прежнее условие «is_admin и company_id» отказывало любому
+    // администратору, хотя отказ и говорит, что администратор изменить может.
+    const _isOwner = _actor.is_super_admin === true || _actor.is_admin === true;
     if (_last && _last.by && _last.by !== _actor.id && !_isOwner) {
         toast('Документ подписан другим сотрудником (' + (_last.byName || '—') + '). Изменить может только автор или администратор.', 'fail');
         return;
@@ -3597,6 +3675,7 @@ async function syncVisitStatus(visitId) {
 // Drafts and referrals can be deleted; signed conclusions remain as audit.
 // ---------------------------------------------------------------------------
 async function handleDeleteEntry(ctx, originalIdx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const payload = wsState.payload || await readPayload(ctx);
     const entry = payload.history[originalIdx];
     if (!entry || (entry.kind !== 'draft' && entry.kind !== 'referral')) {
@@ -3936,6 +4015,7 @@ async function sendReferral(ctx, target, service, doctor) {
 // state. window.print() on the live page works too, but the side columns and
 // sidebar get in the way; a dedicated window gives a cleaner sheet.
 async function handlePrint(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const p = ctx.patient || {};
     const svc = p.__service || {};
     const f = collectFields(ctx);
@@ -3987,7 +4067,7 @@ async function handlePrint(ctx) {
         doctorName: svc.doctorName || me().full_name || '', doctorSpec: svc.doctorSpec || me().specialty || '', service: svc.name || '',   // DOC_DOCTOR_FALLBACK_V1 — no assigned doctor → use the signed-in clinician's profile (matches the phone source)
         complaint: stripHtml(f.chief_complaint), hpi: stripHtml(f.hpi), labs: stripHtml(f.labs_text),
         instrumental: stripHtml(f.instrumental_text), exam: stripHtml(f.physical_exam),
-        dx: stripHtml(f.primary_diagnosis) || _mainDxText(), icd10: stripHtml(f.icd10), therapy: stripHtml(f.therapy_text),   // DX_SAVE_FIX_V1
+        dx: stripHtml(f.primary_diagnosis) || _mainDxText(wsState), icd10: stripHtml(f.icd10), therapy: stripHtml(f.therapy_text),   // DX_SAVE_FIX_V1
         recsText: stripHtml(f.recommendations_text),
         doctorPhone: wsState.docPhone ? (stripHtml(f.doctor_phone) || (wsState.wsDoctorKnown ? wsState.wsDoctorPhone : (me().phone || ''))) : '',   // DOC_PHONE_SOURCE_V1
         showDoctor: wsState.docDoctorInfo !== false,   // DOC_DOCTOR_TOGGLE_V1
@@ -4023,6 +4103,7 @@ async function handlePrint(ctx) {
 // from another source. All medication free-text is escaped via escapeHtml
 // before entering the on-screen modal AND the print-window HTML.
 async function openRecipeModal(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     // Read fresh — payload may be null/stale at click time (mirrors handlePrint).
     if (!wsState.payload) wsState.payload = await readPayload(ctx);
     const items = (wsState.payload?.prescriptions || []);
@@ -4236,7 +4317,9 @@ function sanitizeRichHtml(input) {
     catch (e) { return escapeHtml(raw); }
     const root = doc.getElementById('__sx_rsani');
     if (!root) return escapeHtml(raw);
-    const BAD_TAGS = new Set(['SCRIPT','STYLE','IFRAME','OBJECT','EMBED','LINK','META','BASE','FORM','INPUT','BUTTON','TEXTAREA','SVG','MATH']);
+    // EASYMED_REVIEW client-shell-4 — + NOSCRIPT и другие контейнеры: см. admin/sanitize.js.
+    const BAD_TAGS = new Set(['SCRIPT','STYLE','IFRAME','OBJECT','EMBED','LINK','META','BASE','FORM','INPUT','BUTTON','TEXTAREA','SVG','MATH',
+        'NOSCRIPT','TEMPLATE','NOEMBED','NOFRAMES','XMP','PLAINTEXT','TITLE']);
     const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, null);
     const kill = [];
     let node = walker.nextNode();
@@ -4268,7 +4351,9 @@ function sanitizeHtml(input) {
     }
     const root = doc.getElementById('__sx_sani_root');
     if (!root) return escapeHtml(raw);
-    const BAD_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'BASE', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SVG', 'MATH']);
+    // EASYMED_REVIEW client-shell-4 — + NOSCRIPT и другие контейнеры: см. admin/sanitize.js.
+    const BAD_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'BASE', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SVG', 'MATH',
+        'NOSCRIPT', 'TEMPLATE', 'NOEMBED', 'NOFRAMES', 'XMP', 'PLAINTEXT', 'TITLE']);
     const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, null);
     const kill = [];
     let node = walker.nextNode();
@@ -4312,11 +4397,12 @@ function _blankStrip(x) {
         .replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
         .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\n{3,}/g, '\n\n').trim();
 }
-function _mainDxText() {
+function _mainDxText(wsState) {
     const m = (wsState.payload && wsState.payload.diagnoses || []).find(d => d && d.type === 'main');
     return m ? ((m.code ? m.code + ' — ' : '') + (m.name || '')).trim() : '';
 }
 function buildBlankData(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const f = collectFields(ctx);
     const p = ctx.patient || {};
     const svc = p.__service || {};
@@ -4336,17 +4422,18 @@ function buildBlankData(ctx) {
     };
     data.complaint = _blankStrip(f.chief_complaint); data.hpi = _blankStrip(f.hpi);
     data.labs = _blankStrip(f.labs_text); data.instrumental = _blankStrip(f.instrumental_text);
-    data.exam = _blankStrip(f.physical_exam); data.dx = _blankStrip(f.primary_diagnosis) || _mainDxText();   // DX_SAVE_FIX_V1
+    data.exam = _blankStrip(f.physical_exam); data.dx = _blankStrip(f.primary_diagnosis) || _mainDxText(wsState);   // DX_SAVE_FIX_V1
     data.icd10 = _blankStrip(f.icd10); data.therapy = _blankStrip(f.therapy_text);
     data.recsText = _blankStrip(f.recommendations_text);
     // WS_DOCPHONE_V1 — doctor phone shows on the sheet only when «Тел. врача» is toggled on.
     data.doctorPhone = wsState.docPhone ? (_blankStrip(f.doctor_phone) || (wsState.wsDoctorKnown ? wsState.wsDoctorPhone : (me().phone || ''))) : '';   // DOC_PHONE_SOURCE_V1 — consultation doctor's own phone
     data.showDoctor = wsState.docDoctorInfo !== false;   // DOC_DOCTOR_TOGGLE_V1
-    data.activeFields = DOC_SECTIONS.filter(sd => wsSectionOn(sd.sec)).map(sd => sd.field);   // WS_TEMPLATE_SECTIONS_V1
+    data.activeFields = DOC_SECTIONS.filter(sd => wsSectionOn(sd.sec, wsState)).map(sd => sd.field);   // WS_TEMPLATE_SECTIONS_V1
     data.sectionOrder = (wsState.sectionOrder && wsState.sectionOrder.slice()) || DOC_SECTIONS.map(sd => sd.field);   // WS_REORDER_V1
     return data;
 }
 function setBlankMode(ctx, on) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const root = ctx.container;
     const scroll = root.querySelector('.a4-scroll');
     const tslot = root.querySelector('[data-toolbar-slot]');
@@ -4362,6 +4449,7 @@ function setBlankMode(ctx, on) {
     if (on) renderBlank(ctx);
 }
 function renderBlank(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     if (!wsState.blank) return;
     const wrap = ctx.container && ctx.container.querySelector('[data-blank-wrap]');
     if (!wrap || wrap.style.display === 'none') return;
@@ -4442,6 +4530,7 @@ function _compressImage(file, maxDim, quality) {
     });
 }
 async function _diagAddImages(ctx, fileList) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const files = [...(fileList || [])].filter(f => /^image\//.test(f.type));
     if (!files.length) return;
     const MAX = 12;
@@ -4457,6 +4546,7 @@ async function _diagAddImages(ctx, fileList) {
 
 // DOC_ZOOM_V1 — zoom the document view (blank «Черновик» iframe + structured A4 paper).
 function applyDocZoom(ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const z = wsState.docZoom || 1;
     try { ctx.container.querySelectorAll('.a4-paper').forEach(el => { el.style.zoom = z; }); } catch (e) {}
     try {
@@ -4472,6 +4562,7 @@ function applyDocZoom(ctx) {
 }
 
 function _wireBlankEditing(ctx, frame) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const doc = frame.contentDocument;
     // editor affordances injected by the parent (templates ship without scripts)
     const st = doc.createElement('style');
@@ -4650,7 +4741,7 @@ function _wireBlankEditing(ctx, frame) {
                 openServicePickerModal({
                     patient: ctx.patient,
                     lockedDoctor: did ? { id: did, name: svc.doctorName || '', spec: svc.doctorSpec || '' } : null,
-                    onBooked: () => { try { loadPatientEmr(ctx.patient).then(() => paintEmr()); } catch (e) {} },
+                    onBooked: () => { try { loadPatientEmr(ctx.patient, wsState).then(() => paintEmr(wsState)); } catch (e) {} },
                 });
             }));
             bar.appendChild(mk(_ic.dispense, 'Выдать препарат', () => openDispenseConsultItem(ctx)));
@@ -4679,6 +4770,7 @@ function _wireBlankEditing(ctx, frame) {
     doc.addEventListener('input', () => { clearTimeout(_pgT); _pgT = setTimeout(fit, 700); });
 }
 function _syncBlankField(ctx, el) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const key = el.getAttribute('data-field') || el.getAttribute('data-cont-of');
     if (!key) return;
     // A4_TEXT_SPLIT_V1 — the field may be split across pages: join every part in order.
@@ -4792,12 +4884,13 @@ function _paginateBlank(doc, ctx) {
     // 2) multi-pass split/transfer until stable (long docs need page 3, 4, …)
     const view = doc.defaultView;
     for (let pass = 0; pass < 6; pass++) {
-        if (!_blankPaginatePass(doc, sheet, view)) break;
+        if (!_blankPaginatePass(doc, sheet, view, ctx)) break;
     }
     _blankRestoreCaret(doc, caret);
 }
 
-function _blankPaginatePass(doc, sheet, view) {
+function _blankPaginatePass(doc, sheet, view, ctx) {
+    const wsState = wsOf(ctx);   // WS_TAB_STATE_V1 — this tab's own state
     const { PAGE, MB, MT } = _A4;
     const _z = wsState.docZoom || 1;   // DOC_ZOOM_V1 — getBoundingClientRect is in zoomed px; divide to get layout px so page breaks match the real page bottom
     let page = 1, changed = false;
@@ -4839,7 +4932,7 @@ function _blankPaginatePass(doc, sheet, view) {
                 contB.setAttribute('data-cont-of', fieldKey);
                 contB.setAttribute('contenteditable', 'true');
                 contB.innerText = rest;
-                contB.addEventListener('input', () => _syncBlankField(null, contB));
+                contB.addEventListener('input', () => _syncBlankField(ctx, contB));
                 wrap.appendChild(contB);
                 const realBottom = (b.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top) / _z;
                 const fill = Math.max(0, contentBottom - realBottom);

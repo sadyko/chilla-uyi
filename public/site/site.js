@@ -107,12 +107,24 @@
     if (form.parentNode) form.parentNode.replaceChild(note, form);
   }
 
-  function showRequestError(form, message) {
-    // The form's own data-error-text is rendered server-side from i18n in
-    // the visitor's language; the server's error message (e.g. "Phone is
-    // invalid.") is always English and only stands in when the page gave
+  // EASYMED_REVIEW public-site-6 — the two validation refusals name their
+  // cause: a phone the server rejects, a name of only spaces. Before, every
+  // refusal read "try again later", and the visitor came back with the same
+  // wrong number.
+  var ERROR_TEXT_BY_CODE = {
+    phone_invalid: 'data-phone-invalid-text',
+    name_required: 'data-required-text'
+  };
+
+  function showRequestError(form, message, code) {
+    // The form's own data-* texts are rendered server-side from i18n in the
+    // visitor's language: the one for the server's error code first, then
+    // the general data-error-text. The server's error message (e.g. "Phone
+    // is invalid.") is always English and only stands in when the page gave
     // no localized text to show at all.
-    var text = form.getAttribute('data-error-text') || message || '';
+    var byCode = code && Object.prototype.hasOwnProperty.call(ERROR_TEXT_BY_CODE, code)
+      ? form.getAttribute(ERROR_TEXT_BY_CODE[code]) : '';
+    var text = byCode || form.getAttribute('data-error-text') || message || '';
     if (!text) return;
     var note = form.querySelector('.js-request-form__error');
     if (!note) {
@@ -145,7 +157,8 @@
         }).then(function (result) {
           if (result.ok) showRequestSuccess(form);
           else {
-            showRequestError(form, result.json && result.json.error && result.json.error.message);
+            var error = (result.json && result.json.error) || {};
+            showRequestError(form, error.message, error.code);
             if (submitBtn) submitBtn.disabled = false;
           }
         }).catch(function () {
@@ -171,7 +184,27 @@
     var qrDoctor = document.getElementById('qr-doctor');
     var qrSubject = document.getElementById('qr-subject');
     var qrName = document.getElementById('qr-name');
+    var qrForm = qr.querySelector('form');
     var qrOpener = null;
+
+    /* EASYMED_REVIEW public-site-2 — после успешной заявки showRequestSuccess()
+       заменяет единственную форму окна запиской «Заявка принята». Окно на
+       странице одно, и следующий клик «Оставить заявку» (другая услуга, другой
+       врач) открывал его с новым предметом над старой запиской — без полей,
+       и ничего не отправлялось. Поэтому перед новым открытием форма
+       возвращается на место записки: пустая, с рабочей кнопкой, без старой
+       ошибки. Это тот же элемент — его обработчик отправки и ссылки на поля
+       выше (qrService, qrName…) продолжают работать. */
+    var qrRestoreForm = function () {
+      var done = qr.querySelector('.js-request-form__success');
+      if (!qrForm || !done || !done.parentNode) return;
+      done.parentNode.replaceChild(qrForm, done);
+      qrForm.reset();
+      var btn = qrForm.querySelector('[type="submit"]');
+      if (btn) btn.disabled = false;
+      var oldError = qrForm.querySelector('.js-request-form__error');
+      if (oldError && oldError.parentNode) oldError.parentNode.removeChild(oldError);
+    };
 
     var qrClose = function () {
       qr.setAttribute('hidden', '');
@@ -182,6 +215,7 @@
 
     var qrOpen = function (trigger) {
       qrOpener = trigger;
+      qrRestoreForm();
       if (qrService) qrService.value = trigger.getAttribute('data-service') || '';
       if (qrDoctor) qrDoctor.value = trigger.getAttribute('data-doctor') || '';
       var subject = trigger.getAttribute('data-subject') || '';

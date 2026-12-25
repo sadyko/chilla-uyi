@@ -196,6 +196,29 @@ test('подбор пароля поставщика ограничен', async 
   } finally { s.stop(); asClient(); }
 });
 
+test('дата окончания дальше 06.06.2179 в код не помещается — понятный отказ 400, а не 500', async () => {
+  asVendor();
+  fs.writeFileSync(path.join(vendorA, 'vendor.json'), JSON.stringify({ password_hash: hashPassword('vendor-secret-8'), issued: [] }));
+  const s = await startServer();
+  try {
+    const boss = await s.login('boss');
+    assert.equal((await s.api('POST', '/api/license/vendor/unlock', { password: 'vendor-secret-8' }, boss)).status, 200);
+    // Последний день, который помещается в код (65535 дней от 2000-01-01), выдаётся как раньше.
+    const last = await s.api('POST', '/api/license/vendor/issue', { installation_id: 'A1B2C3D4', valid_until: '2179-06-06' }, boss);
+    assert.equal(last.status, 200);
+    assert.equal(last.json.valid_until, '2179-06-06');
+    for (const far of ['2179-06-07', '2200-01-01', '9999-12-31']) {
+      const r = await s.api('POST', '/api/license/vendor/issue', { installation_id: 'A1B2C3D4', valid_until: far }, boss);
+      assert.equal(r.status, 400, far);
+      assert.equal(r.json.error.code, 'bad_request', far);
+      assert.match(r.json.error.message, /не позже 06\.06\.2179/, far);
+    }
+    // Отказы в журнал выданных кодов не попали.
+    const v = await s.api('GET', '/api/license/vendor', null, boss);
+    assert.deepEqual(v.json.issued.map((e) => e.valid_until), ['2179-06-06']);
+  } finally { s.stop(); asClient(); }
+});
+
 test('index.js: заслон активации отключён', () => {
   const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'index.js'), 'utf8');
   assert.match(src, /createApp\(db, \{ license: false \}\)\.listen\(/);

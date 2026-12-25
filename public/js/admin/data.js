@@ -699,17 +699,30 @@ async function findDuplicateCandidates(insert) {
 // Patients-list "Duplicates" chip. Scans the register and returns every id that
 // is in a group of 2+ under the PATIENT_DUP_RULE_V2 rule: same PINFL, or same
 // phone AND same first name. A shared family phone alone is NOT a duplicate —
-// that is the normal case, not an error. Cheap enough for clinics with
-// thousands of patients: one query plus an in-memory grouping. Returns Set<id>.
+// that is the normal case, not an error. Returns Set<id>.
+// EASYMED_REVIEW client-shell-5 — the whole register, page by page in id order.
+// It was one .limit(1000) read with no order: past the first thousand cards a
+// duplicate pair was never flagged.
+const DUP_SCAN_PAGE = 5000;
+const DUP_SCAN_MAX_PAGES = 200;   // 1 000 000 cards — a guard, not a limit anyone reaches
 export async function findAllDuplicatePatientIds() {
     try {
-        let _q = supabase.from('patients')
-            .select('id, phone, national_id, first_name, full_name').limit(1000);
-        const _tcid2 = _tenantClinicId();   // TENANT_SCOPE_V3
-        if (_tcid2) _q = _q.eq('company_id', _tcid2);
-        const { data, error } = await _q;
-        if (error) { console.warn('[findAllDuplicatePatientIds]', error.message); return new Set(); }
-        return duplicateIdSet(data || []);
+        const all = [];
+        for (let page = 0; page < DUP_SCAN_MAX_PAGES; page++) {
+            const off = page * DUP_SCAN_PAGE;
+            let _q = supabase.from('patients')
+                .select('id, phone, national_id, first_name, full_name')
+                .order('id', { ascending: true })
+                .range(off, off + DUP_SCAN_PAGE - 1);
+            const _tcid2 = _tenantClinicId();   // TENANT_SCOPE_V3
+            if (_tcid2) _q = _q.eq('company_id', _tcid2);
+            const { data, error } = await _q;
+            if (error) { console.warn('[findAllDuplicatePatientIds]', error.message); return new Set(); }
+            const rows = data || [];
+            all.push(...rows);
+            if (rows.length < DUP_SCAN_PAGE) break;
+        }
+        return duplicateIdSet(all);
     } catch (e) {
         console.warn('[findAllDuplicatePatientIds] threw:', e.message);
         return new Set();
@@ -882,89 +895,29 @@ export async function loadGuardiansForPatient(patientId) {
     return data || [];
 }
 
-// Merge a set of duplicate patients into a chosen "primary" patient. Reassigns
-// every known patient-scoped foreign key (visits, invoices, deposits, …) to
-// the primary, then deletes the duplicate patient rows. Tables that don't
-// exist on this DB (older migration set) are skipped gracefully.
+// Merge a set of duplicate patients into a chosen "primary" patient.
+// EASYMED_REVIEW client-shell-1 — the server does it (RPC merge_patients, admin
+// only) in ONE transaction: every table with a link to patients moves to the
+// primary, family links are rebuilt (canonical pair, no self-links, no doubles),
+// then the duplicates are deleted. The browser used to do it table by table over
+// /api/db: the registry refused each patient_id rewrite, the code carried on, the
+// final delete failed 409 — and the family links had already moved. Any error
+// now rolls everything back and is thrown here.
 //
 // Returns { tablesUpdated:[…], duplicatesDeleted:N }.
 export async function mergePatients({ primaryId, duplicateIds }) {
     if (!primaryId) throw new Error('No primary patient selected.');
-    const dupes = (duplicateIds || []).filter(id => id && id !== primaryId);
+    const dupes = (duplicateIds || []).filter(id => id && String(id) !== String(primaryId));
     if (!dupes.length) throw new Error('No duplicate patients to merge.');
-
-    // Every table holding a patient_id we know about. Adding a new one here is
-    // all that's needed when a future migration introduces another link.
-    const TABLES = [
-        'visits',
-        'invoices',
-        'patient_deposits',
-        'admissions',
-        'recommended_services',
-        'patient_activity_log',
-        'patient_vitals',     // PATIENT_FAMILY_V1 — had patient_id; was orphaned on merge
-        'visit_documents',    // PATIENT_FAMILY_V1 — ditto (lab_results/visit_services follow via visits)
-    ];
-
-    const tablesUpdated = [];
-    for (const tbl of TABLES) {
-        try {
-            const { error } = await supabase.from(tbl)
-                .update({ patient_id: primaryId })
-                .in('patient_id', dupes);
-            if (error) {
-                if (!/relation .* does not exist|schema cache|could not find the table/i.test(error.message || '')) {
-                    console.warn(`[mergePatients] ${tbl}:`, error.message);
-                }
-                continue;
-            }
-            tablesUpdated.push(tbl);
-        } catch (e) {
-            console.warn(`[mergePatients] ${tbl} threw:`, e.message);
-        }
-    }
-
-    // PATIENT_FAMILY_V1 — patient_guardians has TWO patient endpoints; reassign both
-    // (its patient_id FK is ON DELETE CASCADE, so links would be lost on delete otherwise).
-    try {
-        await supabase.from('patient_guardians').update({ patient_id: primaryId }).in('patient_id', dupes);
-        await supabase.from('patient_guardians').update({ guardian_patient_id: primaryId }).in('guardian_patient_id', dupes);
-        tablesUpdated.push('patient_guardians');
-    } catch (e) { console.warn('[mergePatients] patient_guardians:', e.message); }
-
-    // PATIENT_FAMILY_V1 — patient_relationships has a canonical (a<b) + unique-pair
-    // constraint, so a blind reassign would violate them. Fetch dup-touching rows,
-    // delete them, and recreate canonical, self-link-free, de-duped links to primary.
-    try {
-        const cid = _tenantClinicId();
-        let rq = supabase.from('patient_relationships').select('id, patient_id_a, patient_id_b, relation_type')
-            .or(`patient_id_a.in.(${dupes.join(',')}),patient_id_b.in.(${dupes.join(',')})`);
-        if (cid) rq = rq.eq('company_id', cid);
-        const { data: relRows } = await rq;
-        const dupSet = new Set(dupes.map(String));
-        const rebuilt = new Map();
-        for (const r of (relRows || [])) {
-            let a = dupSet.has(String(r.patient_id_a)) ? primaryId : r.patient_id_a;
-            let b = dupSet.has(String(r.patient_id_b)) ? primaryId : r.patient_id_b;
-            if (String(a) === String(b)) continue;            // self-link -> drop
-            // MOTHER_LINK_V1 — тот же порядок пары, что и при привязке («a — это
-            // rt для b» = «other a — это rt для current b»).
-            const row = relationshipRow(b, a, r.relation_type);
-            rebuilt.set(`${row.patient_id_a}|${row.patient_id_b}`, { ...row, ...(cid ? { company_id: cid } : {}) });
-        }
-        const oldIds = (relRows || []).map(r => r.id);
-        if (oldIds.length) await supabase.from('patient_relationships').delete().in('id', oldIds);
-        if (rebuilt.size) await supabase.from('patient_relationships')
-            .upsert([...rebuilt.values()], { onConflict: 'company_id,patient_id_a,patient_id_b', ignoreDuplicates: true });
-        tablesUpdated.push('patient_relationships');
-    } catch (e) { console.warn('[mergePatients] patient_relationships:', e.message); }
-
-    // FKs are reassigned; the duplicate patient rows are now orphaned and
-    // safe to drop.
-    const { error: delErr } = await supabase.from('patients').delete().in('id', dupes);
-    if (delErr) throw delErr;
-
-    return { tablesUpdated, duplicatesDeleted: dupes.length };
+    const { data, error } = await supabase.rpc('merge_patients', {
+        primary_id: Number(primaryId), duplicate_ids: dupes.map(Number),
+    });
+    if (error) throw new Error(error.message || 'Merge failed.');
+    const moved = (data && data.moved) || {};
+    return {
+        tablesUpdated: Object.keys(moved).filter(t => moved[t] > 0),
+        duplicatesDeleted: (data && data.duplicates_deleted) || 0,
+    };
 }
 
 // Fetch + shape a single patient by id (used to navigate from the duplicate

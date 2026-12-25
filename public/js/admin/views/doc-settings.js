@@ -13,12 +13,11 @@
 
 import { supabase } from '../../supabase.js';
 import { currentClinicId } from '../tenant-tables.js';
-import { toast } from '../ui.js';
 // TELEGRAM_BOT_V1 — сам рендерер переехал в ../../shared/doc-render.js,
 // чтобы его мог импортировать и сервер (Node) для сборки PDF боту.
 // Здесь остаётся то, что без браузера не живёт: загрузка/сохранение настроек
 // и открытие окна печати. Реэкспорт ниже сохраняет прежний публичный API.
-import { buildSheetHtml, esc } from '../../shared/doc-render.js';
+import { buildSheetHtml, esc } from '../../shared/doc-render.js?v=fin2';
 
 const KEY = 'easymed:doc-settings:v1';
 let _cache = null;   // DB/localStorage-hydrated branding (clinic-global)
@@ -164,17 +163,37 @@ export function applyCompanyBranding(s) {
     s.logoUrl = c.logo_url || null;
     return s;
 }
-export function saveDocSettings(settings) {
-    _cache = { ...settings };
-    try { localStorage.setItem(KEY, JSON.stringify(settings)); }
-    catch (e) { console.warn('[doc-settings] save LS:', e); }
-    // Clinic-global persist (fire-and-forget) — the sync cache above is what callers read.
+// EASYMED_REVIEW clinical-documents-funds-6 — сохранение ждёт базу и сообщает исход.
+//
+// Запись в doc_branding уходила «выстрелил и забыл», а экран сразу говорил «сохранено».
+// Отказ базы (413 на крупном логотипе, 403 не-администратору) приходил вторым тостом,
+// локальная копия уже стояла — и при следующей загрузке loadDocBrandingAsync затирал её
+// прежней строкой из базы: правки пропадали, другие ПК их не видели вовсе. Теперь
+// возвращается обещание { ok, error }, сообщает исход вызывающий экран, а кэш и
+// localStorage меняются только после записи в базу (без клиники — только локально, как было).
+// logoUrl не сохраняем: это логотип «Компании» (до 90 000 знаков), applyCompanyBranding
+// подставляет его при каждой загрузке, а его копия выводила тело запроса за предел /api/db.
+export async function saveDocSettings(settings) {
+    const persist = { ...(settings || {}) };
+    delete persist.logoUrl;
+    const keep = () => {
+        _cache = { ...persist };
+        try { localStorage.setItem(KEY, JSON.stringify(persist)); }
+        catch (e) { console.warn('[doc-settings] save LS:', e); }
+    };
+    const cid = currentClinicId();
+    if (!cid) { keep(); return { ok: true }; }
     try {
-        const cid = currentClinicId();
-        if (cid) supabase.from('doc_branding')
-            .upsert({ company_id: cid, settings, updated_at: new Date().toISOString() }, { onConflict: 'company_id' })
-            .then(({ error }) => { if (error) { console.warn('[doc-settings] save DB:', error.message); toast('Настройки сохранены только локально: ' + error.message, 'fail'); } });
-    } catch (e) { console.warn('[doc-settings] save DB:', e && e.message); }
+        const { error } = await supabase.from('doc_branding')
+            .upsert({ company_id: cid, settings: persist, updated_at: new Date().toISOString() }, { onConflict: 'company_id' });
+        if (error) throw error;
+    } catch (e) {
+        const message = (e && e.message) || String(e);
+        console.warn('[doc-settings] save DB:', message);
+        return { ok: false, error: message };
+    }
+    keep();
+    return { ok: true };
 }
 
 export { buildSheetHtml, esc };

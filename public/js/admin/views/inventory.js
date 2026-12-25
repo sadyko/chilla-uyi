@@ -15,13 +15,13 @@ import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, fmtDateTime } from '../ui.js';
 import {
     fetchGuard, loadingCard, comingSoon, fmtPrice, fmtQty, fmtSignedQty,
-    movementTag, fetchMovements, isLowStock,
-} from './inventory-shared.js';
-import { renderProductsTab } from './inventory-products.js';
-import { renderSkladTab } from './inventory-sklad.js';
-import { renderSuppliersTab } from './inventory-suppliers.js';
+    movementTag, fetchMovements, isLowStock, isIssueMovement,
+} from './inventory-shared.js?v=fin2';
+import { renderProductsTab } from './inventory-products.js?v=fin2';
+import { renderSkladTab } from './inventory-sklad.js?v=fin2';
+import { renderSuppliersTab } from './inventory-suppliers.js?v=fin2';
 // PROCUREMENT_DOCS_V1 — живые вкладки Заявки / Заказы + Инвентаризация (Phase 2)
-import { renderRequisitionsTab, renderPurchaseOrdersTab, renderStockCountsTab } from './inventory-docs.js';
+import { renderRequisitionsTab, renderPurchaseOrdersTab, renderStockCountsTab } from './inventory-docs.js?v=fin2';
 
 const refs = { container: null, onNavigate: null, chipsEl: null, tabBarEl: null, contentEl: null };
 const state = { pane: 'sklad' };
@@ -302,7 +302,7 @@ async function renderAuditTab(container) {
         clear(tbody);
         const q = audit.q.trim().toLowerCase();
         const shown = rows.filter(m => {
-            const isIssue = m.kind === 'dispense' && m.reference_type === 'issue';
+            const isIssue = isIssueMovement(m);   // EASYMED_REVIEW inventory-procurement-10 — и выдача по заявке
             if (audit.kind === 'issue' && !isIssue) return false;
             if (audit.kind === 'dispense' && (m.kind !== 'dispense' || isIssue)) return false;
             if (audit.kind !== 'all' && audit.kind !== 'issue' && audit.kind !== 'dispense' && m.kind !== audit.kind) return false;
@@ -348,7 +348,7 @@ async function renderAuditTab(container) {
 function auditRow(m) {
     const name = (m.products && m.products.name) || '—';
     const unit = (m.products && (m.products.base_unit || m.products.unit)) || '';
-    const who = (m.users && (m.users.full_name || m.users.username)) || '—';
+    const who = (m.users && m.users.full_name) || '—';
     return h('tr', null,
         h('td', null, fmtDateTime(m.created_at)),
         h('td', null, name),

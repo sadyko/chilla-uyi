@@ -14,7 +14,7 @@
 // Lazy-loaded on first click so the trial banner stays cheap.
 
 import { supabase } from '../supabase.js';
-import { phoneInput } from './phone-input.js?v=ph1';
+import { phoneInput } from './phone-input.js?v=fin2';
 
 const MODAL_ID = 'upg-modal';
 

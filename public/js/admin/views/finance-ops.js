@@ -21,7 +21,7 @@
 // подставленным именем или датой остаётся русским.
 import { supabase } from '../../supabase.js';
 import { h, clear, toast, field } from '../ui.js';
-import { tr } from '../i18n.js';
+import { tr, serverText } from '../i18n.js';
 import { formatRate, formatUsd, RATE_MIN, RATE_MAX } from '../../shared/fx.js?v=fx1';   // тот же адрес, что у кассы
 
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -73,7 +73,8 @@ export function parseAmount(v, currency, { zero = false } = {}) {
     return n > 0 || (zero && n === 0) ? n : null;
 }
 
-const errText = (error, fallback) => tr((error && error.message) || fallback);
+// EASYMED_REVIEW client-i18n-4 — serverText: и точный ключ, и отказ со значением внутри («Статья «…» уже есть.»).
+const errText = (error, fallback) => serverText((error && error.message) || fallback);
 const failBox = (error, fallback) => h('div', { class: 'muted', 'data-error': '1' }, errText(error, fallback));
 
 function select(options, value, attrs = {}) {

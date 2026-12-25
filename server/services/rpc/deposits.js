@@ -18,7 +18,7 @@
 //   spent / refunded — списание в счёт и возврат (существующие потоки)
 
 import { hasAnyRole } from '../roles.js';
-import { ensureOpenShift } from './cashier.js';
+import { ensureOpenShift, drawerFor } from './cashier.js';
 import { categoryIdByCode } from '../finance/ledger.js';   // FIN_SHIFT_V1 — статья строки ящика
 import { today } from '../domain/day.js';                   // CASH_DEPOSIT_V1 — курс дня
 import { rateFor } from './fx-rates.js';
@@ -50,8 +50,9 @@ const round2 = (n) => Math.round(n * 100) / 100;
 const isPositiveInt = (v) => Number.isInteger(v) && v > 0;
 
 // DEP-<ГГ>-<00001>. Зеркалит nextInvoiceNumber (billing.js) — см. миграцию 069.
+// DOC_NUMBER_LOCAL_YEAR_V1 — год клиники ('localtime'), как у счёта.
 export function nextDepositNumber(db) {
-  const year4 = db.prepare("SELECT strftime('%Y','now') AS y").get().y;
+  const year4 = db.prepare("SELECT strftime('%Y','now','localtime') AS y").get().y;
   const yy = year4.slice(-2);
   db.prepare('INSERT INTO deposit_counters (year, next_seq) VALUES (?, 1) ON CONFLICT(year) DO NOTHING').run(year4);
   const seq = db.prepare('SELECT next_seq FROM deposit_counters WHERE year = ?').get(year4).next_seq;
@@ -287,11 +288,12 @@ export function refundDeposit(db, args, user) {
              'Возврат депозита ' + (dep.deposit_number || ''));
 
       // Счёт депозита закрыт возвратом — полным или частичным.
+      // DEP_REFUND_STATUS_V1 — и при частичном статус 'refunded', как у строки депозита:
+      // 'partial' означал бы долг (остаток total − paid), а остаток лежит на кошельке.
       const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(dep.invoice_id);
       if (inv) {
         const paid = round2(Number(inv.paid_amount || 0) - amount);
-        db.prepare('UPDATE invoices SET paid_amount = ?, status = ? WHERE id = ?')
-          .run(paid, paid <= 0 ? 'refunded' : 'partial', inv.id);
+        db.prepare("UPDATE invoices SET paid_amount = ?, status = 'refunded' WHERE id = ?").run(paid, inv.id);
       }
     } else if ((dep.method || 'cash') === 'cash') {
       // DEPOSIT_REVENUE_V1 — депозит, принятый ДО перехода на счета: у него нет
@@ -359,11 +361,29 @@ export function depositBalance(db, args, user) {
 //     прикрепил, и изъятие той же суммы под «Депозит прикреплён к пациенту»: ящик
 //     этой смены не меняется, а деньги становятся выручкой один раз — в день
 //     прикрепления. Само внесение помечается (attached_deposit_id).
+//   • или «Отменить» (EASYMED_REVIEW final-fix F1: ошиблись в сумме, деньги отдали
+//     назад) — изъятие той же суммы и валюты под той же статьёй «Депозит без пациента»
+//     в смене того, кто отменил: не расход и не выручка, Касса не меняется. Внесение
+//     помечается (cancelled_by_movement_id, миграция 122): из списка оно уходит, и
+//     прикрепить его нельзя. Исправить сумму = отменить и внести заново.
 // Роли — те же, что у «Внести» (SHIFT_ROLES в cashier.js: admin, cashier).
 
 const NO_RATE = 'Нет курса доллара — депозит в долларах не принять. Курс вписывают в «Финансы → Курс доллара».';
 const NOT_UNASSIGNED = 'Депозит без пациента не найден — обновите список.';
 const ALREADY_ATTACHED = 'Депозит уже прикреплён к пациенту.';
+const ALREADY_CANCELLED = 'Депозит без пациента уже отменён.';
+const NO_CASH = 'В кассе нет такой суммы — отменить этот депозит нельзя.';
+
+// Внесение «Депозит без пациента» по id. Не оно — 400; уже прикреплено или отменено — 409.
+function unassignedIntake(db, movementId) {
+  const m = isPositiveInt(movementId) ? db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(movementId) : null;
+  if (!m || m.kind !== 'in' || m.category_id !== categoryIdByCode(db, 'deposit_unassigned')) {
+    throw new RpcError(NOT_UNASSIGNED, 400);
+  }
+  if (m.attached_deposit_id != null) throw new RpcError(ALREADY_ATTACHED, 409);
+  if (m.cancelled_by_movement_id != null) throw new RpcError(ALREADY_CANCELLED, 409);
+  return m;
+}
 
 // Сумма и валюта — по правилам «Внести»: сумы до двух знаков, доллары — целые купюры.
 function cashDepositAmount(a) {
@@ -441,11 +461,7 @@ export function cashDepositAttach(db, args, user) {
   const a = args || {};
 
   return db.transaction(() => {
-    const m = isPositiveInt(a.movement_id) ? db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(a.movement_id) : null;
-    if (!m || m.kind !== 'in' || m.category_id !== categoryIdByCode(db, 'deposit_unassigned')) {
-      throw new RpcError(NOT_UNASSIGNED, 400);
-    }
-    if (m.attached_deposit_id != null) throw new RpcError(ALREADY_ATTACHED, 409);
+    const m = unassignedIntake(db, a.movement_id);
     const patient = patientOf(db, a.patient_id);
     const currency = m.currency === 'USD' ? 'USD' : 'UZS';
     const amount = round2(Number(m.amount) || 0);
@@ -456,9 +472,10 @@ export function cashDepositAttach(db, args, user) {
       : null;
     const shift = ensureOpenShift(db, user);
     const deposit = bookCashDeposit(db, { patient, currency, amount, rate, note: m.note || '' }, user, shift.id);
-    // Пометка — с условием «ещё не прикреплено»: второе окно или двойной щелчок
-    // получат 409, и транзакция откатит их депозит, а не запишет второй.
-    const mark = db.prepare('UPDATE cash_movements SET attached_deposit_id = ? WHERE id = ? AND attached_deposit_id IS NULL')
+    // Пометка — с условием «ещё не прикреплено и не отменено»: второе окно или двойной
+    // щелчок получат 409, и транзакция откатит их депозит, а не запишет второй.
+    const mark = db.prepare(`UPDATE cash_movements SET attached_deposit_id = ?
+                              WHERE id = ? AND attached_deposit_id IS NULL AND cancelled_by_movement_id IS NULL`)
       .run(deposit.id, m.id);
     if (mark.changes !== 1) throw new RpcError(ALREADY_ATTACHED, 409);
     // Оплата депозита уже легла в ящик этой смены — изъятие той же суммы и валюты
@@ -471,14 +488,43 @@ export function cashDepositAttach(db, args, user) {
   })();
 }
 
-/** cash_deposits_unassigned {} — не прикреплённые депозиты без пациента, все смены, свежие сверху. */
+/** cash_deposit_cancel {movement_id, note?} — отменить депозит без пациента (EASYMED_REVIEW final-fix F1). */
+export function cashDepositCancel(db, args, user) {
+  requireRole(user, ACCEPT_ROLES);
+  const a = args || {};
+  const reason = typeof a.note === 'string' ? a.note.trim().slice(0, 500) : '';
+
+  return db.transaction(() => {
+    const m = unassignedIntake(db, a.movement_id);
+    const currency = m.currency === 'USD' ? 'USD' : 'UZS';
+    const amount = round2(Number(m.amount) || 0);
+    const shift = ensureOpenShift(db, user);
+    // Деньги уходят из ящика ЭТОЙ смены — как у «Изъять», больше, чем в нём есть, нельзя.
+    const d = drawerFor(db, shift);
+    if (amount > (currency === 'USD' ? d.usd : d.uzs)) throw new RpcError(NO_CASH, 400);
+    // Та же статья, что у внесения: report_line 'none' — в финансовом результате ни
+    // расхода, ни дохода; в Кассе +X при приёме и −X при отмене.
+    const movement = systemMovement(db, {
+      shiftId: shift.id, kind: 'out', amount, currency, code: 'deposit_unassigned', note: reason || m.note || '',
+    }, user);
+    // Пометка — с условием «не прикреплено и не отменено»: иначе 409, и транзакция
+    // откатит изъятие.
+    const mark = db.prepare(`UPDATE cash_movements SET cancelled_by_movement_id = ?
+                              WHERE id = ? AND attached_deposit_id IS NULL AND cancelled_by_movement_id IS NULL`)
+      .run(movement.id, m.id);
+    if (mark.changes !== 1) throw new RpcError(ALREADY_CANCELLED, 409);
+    return { movement, cancelled: db.prepare('SELECT * FROM cash_movements WHERE id = ?').get(m.id) };
+  })();
+}
+
+/** cash_deposits_unassigned {} — не прикреплённые и не отменённые депозиты без пациента, все смены, свежие сверху. */
 export function cashDepositsUnassigned(db, _args, user) {
   requireRole(user, ACCEPT_ROLES);
   const rows = db.prepare(`
     SELECT m.id, m.shift_id, m.amount, m.currency, m.note, m.created_at, m.created_by,
            COALESCE(u.full_name, u.username, '') AS author
       FROM cash_movements m LEFT JOIN users u ON u.id = m.created_by
-     WHERE m.category_id = ? AND m.kind = 'in' AND m.attached_deposit_id IS NULL
+     WHERE m.category_id = ? AND m.kind = 'in' AND m.attached_deposit_id IS NULL AND m.cancelled_by_movement_id IS NULL
      ORDER BY m.created_at DESC, m.id DESC LIMIT 300`).all(categoryIdByCode(db, 'deposit_unassigned'));
   return { rows };
 }

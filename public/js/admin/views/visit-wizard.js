@@ -28,7 +28,7 @@ import { h, Icon, clear, toast, Avatar, initials, avColor, field } from '../ui.j
 import { listTemplates, createTemplate, retireTemplate, resolveTemplate, templateSize } from './service-templates.js?v=tpl1';   // WIZ_TEMPLATES_LOCAL_V1
 import { doctorPoolFor } from './doctor-pool.js?v=dp1';   // DOCTOR_POOL_V1
 import { searchableSelect } from './searchable-select.js?v=ss2';   // REFERRAL_SOURCE_CODE_V1 — поиск партнёра по коду
-import { printableSheet } from './doc-settings.js?v=sep04cut';   // WIZ_INVOICE_PRINT_V1 — тот же брендированный бланк «Счёт» (Настройки → Документы); ?v как у всех импортёров
+import { printableSheet } from './doc-settings.js?v=fin2';   // WIZ_INVOICE_PRINT_V1 — тот же брендированный бланк «Счёт» (Настройки → Документы); ?v как у всех импортёров
 
 const RU_M_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -221,7 +221,11 @@ export async function openVisitWizard(onSaved, patient, opts = {}) {
     // поля — «покрыто». При самооплате покрытых строк нет по определению.
     const isCovered = (c) => wiz.payKind !== 'self' && c.covered !== false;
     const coveredTotal  = () => wiz.cart.filter(isCovered).reduce((s, c) => s + cartLinePrice(c) * c.qty, 0);
-    const patientTotal  = () => Math.max(0, cartTotal() - coveredTotal());
+    // EASYMED_REVIEW clinical-visits-queue-1 — доля пациента: видимые строки сметы,
+    // которые плательщик НЕ покрывает. От неё и только от неё считается скидка
+    // (loyaltyDiscount/discountAmount): скидка уходит в счёт пациента, и процент
+    // от всей сметы, включая строки страховой, обнулял его счёт.
+    const patientTotal  = () => visibleCart().filter(c => !isCovered(c)).reduce((s, c) => s + cartLinePrice(c) * c.qty, 0);
 
     // PAYER_FROM_SETTINGS_V1 — «Направление» по галочке.
     // COVERAGE_SPLIT_V1 — шаг «Кто платит» нужен ЛЮБОМУ контрагенту, а не только
@@ -1659,8 +1663,12 @@ export async function openVisitWizard(onSaved, patient, opts = {}) {
     //
     // Возвращает СУММУ в сумах в обоих режимах — единственная величина, которая
     // уходит дальше (в счёт, в чек, в печать).
+    //
+    // EASYMED_REVIEW clinical-visits-queue-1 — база скидки — доля ПАЦИЕНТА
+    // (patientTotal), а не вся смета: скидка уходит только в его счёт, плательщик
+    // платит по договору. При самооплате доля пациента и есть вся смета.
     function loyaltyDiscount() {
-        const sub = cartTotal();
+        const sub = patientTotal();
         if (wiz.discountMode === 'abs') {
             // Сумму вводят руками: зажимаем сметой, иначе итог ушёл бы в минус.
             return Math.min(sub, Math.max(0, Number(wiz.discountAbs) || 0));
@@ -1669,7 +1677,7 @@ export async function openVisitWizard(onSaved, patient, opts = {}) {
         return sub * (pct / 100);
     }
     function discountAmount() {
-        const sub = cartTotal();
+        const sub = patientTotal();
         let d = loyaltyDiscount();
         if (wiz.promo) {
             d += wiz.promo.percent ? sub * (Number(wiz.promo.percent) / 100) : (Number(wiz.promo.amount) || 0);

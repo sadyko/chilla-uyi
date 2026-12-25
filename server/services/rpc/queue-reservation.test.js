@@ -162,3 +162,29 @@ test('check-in materializes ALL lines of a multi-service reservation (one ticket
   assert.equal(db.prepare('SELECT status FROM visit_services WHERE id=?').get(b).status, 'added', 'sibling line also materialized');
   assert.equal(db.prepare("SELECT COUNT(*) n FROM visit_services WHERE status='reserved'").get().n, 0);
 });
+
+// EASYMED_REVIEW clinical-visits-queue-10 — бронь на услугу типа «Хирургия».
+// Бронь её принимает (врач указан, не лаборатория), но issue_queue_numbers
+// операции талона не выдаёт и возвращает []. На ветке «врач уже прошёл номер»
+// check_in_reserved читал tickets[0].number и падал 500, бронь оставалась
+// 'reserved', и пациент не получал ничего. Приход должен пройти — без номера.
+test('check-in of a surgery reservation after the doctor passed it succeeds with no ticket', () => {
+  const db = bookSeed();
+  db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (2,'r','x','registrar')").run();
+  db.prepare("INSERT INTO service_types (id, name) VALUES (50,'Хирургия')").run();
+  db.prepare("INSERT INTO services (id, name, price, requires_doctor, type_id, active) VALUES (20,'Консультация хирурга',80000,1,50,1)").run();
+  const day = today(db);   // пациент пришёл в день брони
+  const r = reserveQueueNumber(db, { patient_id: 1, doctor_id: 3, day, number: 2, service_ids: [20] }, { id: 1, role: 'callcenter' });
+  const vsId = r.visit_service_ids[0];
+  // Врач уже принимает №3 в этой линии — бронь №2 пройдена.
+  const v2 = db.prepare("INSERT INTO visits (patient_id, visit_date, status) VALUES (2, ?, 'arrived')").run(day + 'T09:00:00Z').lastInsertRowid;
+  db.prepare("INSERT INTO visit_services (visit_id, service_id, doctor_id, quantity, unit_price, total, status, queue_key, queue_no) VALUES (?,10,3,1,50000,50000,'in_progress',?,3)").run(v2, r.queue_key);
+
+  const res = checkInReserved(db, { visit_service_id: vsId }, { id: 2, role: 'registrar' });
+  assert.equal(res.materialized, false);
+  assert.equal(res.number, null, 'операция идёт по записи — номера очереди нет');
+  const row = db.prepare('SELECT status, queue_key, queue_no FROM visit_services WHERE id = ?').get(vsId);
+  assert.equal(row.status, 'added', 'бронь снята, строка живая');
+  assert.equal(row.queue_no, null);
+  assert.equal(db.prepare('SELECT status FROM visits WHERE id = ?').get(r.invoice.visit_id).status, 'arrived', 'приход отмечен');
+});

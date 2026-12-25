@@ -279,3 +279,22 @@ test('список: опоздавший ответ не рисуется пов
   const dates = all(root).filter((x) => x.tagName === 'INPUT' && x.attrs.type === 'date');
   assert.equal(dates[0].value, '2026-12-01');
 });
+
+// EASYMED_REVIEW client-i18n-4 — отказ сверки с номером смены или днём внутри
+// переводится по шаблону: точного ключа у «Сначала сверьте смену №5 — …» нет.
+test('отказ сверки со значением внутри — на языке экрана', async () => {
+  const { setLang } = await import('../i18n.js');
+  try {
+    setLang('en');
+    const ov = await openWin('pending');
+    inputOf(ov, 'counted_uzs').value = '403000';
+    inputOf(ov, 'counted_usd').value = '135';
+    replies.fin_shift_reconcile = { refuse: 'Сначала сверьте смену №5 — её деньги в том же ящике.' };
+    fire(btn(ov, /^Reconcile$/), 'click'); await tick();
+    assert.equal(flat(textOf(byAttr(ov, 'data-error', '1'))), 'Reconcile shift No. 5 first — its money is in the same till.');
+    replies.fin_shift_reconcile = { refuse: 'Нет курса доллара на 23.12.2026 — задайте его на вкладке «Курс доллара».' };
+    setLang('uz');
+    fire(btn(ov, /^Solishtirish$/) || btn(ov, /^Reconcile$/), 'click'); await tick();
+    assert.equal(flat(textOf(byAttr(ov, 'data-error', '1'))), '23.12.2026 uchun dollar kursi yoʻq — uni «Dollar kursi» varagʻida belgilang.');
+  } finally { setLang('ru'); delete replies.fin_shift_reconcile; }
+});

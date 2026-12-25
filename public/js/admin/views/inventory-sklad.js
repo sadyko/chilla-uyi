@@ -6,8 +6,8 @@
 // Заказы на закупку tab ships.
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, field } from '../ui.js';
-import { fetchGuard, loadingCard, fmtPrice, fmtMoney2, fmtQty, selStyle, numStyle, isLowStock } from './inventory-shared.js';
-import { openReceiveModal, openAdjustModal } from './inventory-products.js';
+import { fetchGuard, loadingCard, fmtPrice, fmtMoney2, fmtQty, selStyle, numStyle, isLowStock } from './inventory-shared.js?v=fin2';
+import { openReceiveModal, openAdjustModal } from './inventory-products.js?v=fin2';
 
 const sklad = {
     products: [], suppliers: [],
@@ -265,13 +265,18 @@ function openImportModal(onDone) {
             const headers = matrix[0].map(x => String(x).toLowerCase().replace(/\*/g, '').replace(/\s+/g, ' ').trim());
             const keys = headers.map(hd => HEADER_MAP[hd] || null);
             if (!keys.includes('name')) throw new Error('Не найдена колонка «Название» — скачайте «Шаблон».');
+            // EASYMED_REVIEW inventory-procurement-11 — пустые строки пропускаем, но
+            // каждая строка несёт свой настоящий номер в листе (_row): сервер называет
+            // его в ошибке. matrix[0] — первая строка диапазона листа (!ref).
+            const firstRow = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']).s.r + 1 : 1;
             const rows = [];
-            for (const cells of matrix.slice(1)) {
-                if (!cells || cells.every(c => String(c).trim() === '')) continue;
-                const row = {};
+            matrix.forEach((cells, idx) => {
+                if (idx === 0) return;
+                if (!cells || cells.every(c => String(c).trim() === '')) return;
+                const row = { _row: firstRow + idx };
                 keys.forEach((k, ci) => { if (k) row[k] = cells[ci]; });
                 rows.push(row);
-            }
+            });
             if (!rows.length) throw new Error('В файле нет строк данных.');
             parsedRows = rows;
             importBtn.disabled = false;
@@ -295,6 +300,7 @@ function openImportModal(onDone) {
             // into NaN -> null and import the row silently with no stock.
             const cell = v => (v === undefined || v === null) ? '' : v;
             const rows = parsedRows.map(r => ({
+                _row: r._row,
                 name: r.name === undefined ? '' : String(r.name),
                 unit: r.unit === undefined ? '' : String(r.unit),
                 qty: cell(r.qty),

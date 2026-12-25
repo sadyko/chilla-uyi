@@ -50,10 +50,12 @@ export async function renderCommercialTools(container, { onNavigate, navCounts =
     const root = h('div', { class: 'fade-in' });
     container.appendChild(root);
 
-    root.appendChild(PageHead(
-        'Коммерческие инструменты',
-        'Сайт, заявки с него и Telegram-бот — всё, чем клиника говорит с людьми снаружи',
-        'Megaphone'));
+    // EASYMED_REVIEW website-admin-8 — PageHead принимает один объект { title, subtitle };
+    // три строки подряд давали пустой заголовок и ни одного подзаголовка.
+    root.appendChild(PageHead({
+        title: 'Коммерческие инструменты',
+        subtitle: 'Сайт, заявки с него и Telegram-бот — всё, чем клиника говорит с людьми снаружи',
+    }));
 
     const tools = visibleTools();
 

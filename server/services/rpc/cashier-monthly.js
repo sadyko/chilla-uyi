@@ -3,6 +3,9 @@
 // FIN_SHIFT_V1 — спека §9: «Сдано (инкассация, казначейство)» и «Получено на
 // размен» — свои колонки, в расход они не входят; итог = приход − расход −
 // сдано + получено на размен (то, что осталось в ящике).
+// CASH_DEPOSIT_V1 — «Депозиты без пациента» (сумы и доллары отдельно: курса у
+// внесения нет) — свои колонки после итога, как своя строка «Отчёта кассира»: в ящике
+// они лежат, но в итог не входят — выручкой станут в день прикрепления к пациенту.
 //
 // Каждый день считает САМ «Отчёт кассира» (cashierReport за этот один день):
 // поэтому дни месяца складываются ровно в отчёт кассира за месяц и спорить
@@ -74,10 +77,12 @@ export function cashierMonthly(db, args, user) {
 
   const columns = ['Дата', 'Курс', 'Источник курса', 'Приход, сум', 'Приход: из них $',
     'Расход, сум', 'Расход: из них $', 'Сдано (инкассация, казначейство), сум', 'Сдано: из них $',
-    'Получено на размен, сум', 'Итог, сум', 'Итог в $'];
+    'Получено на размен, сум', 'Итог, сум', 'Итог в $',
+    'Депозиты без пациента, сум', 'Депозиты без пациента, $'];
   let unrated = 0;
   const rows = days.map((d) => {
     const k = cashierReport(db, { from: d, to: d, branch_ids }, user).kpi;
+    const dep = k.unassigned_deposits || { uzs: 0, usd: 0 };
     const rate = rateFor(db, d);
     // Расход (и сдано) в $ без единого курса в сумах равен 0 — день помечается,
     // чтобы дыра была видна, а не прочиталась как «ничего не потратили».
@@ -92,6 +97,7 @@ export function cashierMonthly(db, args, user) {
       k.handed_over, k.handed_over_usd, k.change_received,
       k.net,
       rate ? round2(k.net / rate.buy) : '',
+      dep.uzs, dep.usd,
     ];
   });
 
@@ -101,6 +107,6 @@ export function cashierMonthly(db, args, user) {
   unrated = round2(unrated);
   const sum = (i) => round2(rows.reduce((s, r) => s + (typeof r[i] === 'number' ? r[i] : 0), 0));
   const total = ['Итого', '', unrated > 0 ? `${NO_RATE}: $${unrated}` : '',
-    sum(3), sum(4), sum(5), sum(6), sum(7), sum(8), sum(9), sum(10), sum(11)];
+    sum(3), sum(4), sum(5), sum(6), sum(7), sum(8), sum(9), sum(10), sum(11), sum(12), sum(13)];
   return { columns, rows, total, expense_usd_unrated: unrated };
 }

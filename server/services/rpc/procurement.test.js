@@ -213,3 +213,74 @@ test('receive_stock_lines stores supplier/batch/expiry on the movement (mig 037)
   assert.throws(() => receiveStockLines(db, { lines: [{ product_id: prod, unit: 'base', qty: 1, unit_cost: 1, expiry_date: '31.01.2027' }] }, inv), /YYYY-MM-DD/);
   assert.throws(() => receiveStockLines(db, { lines: [{ product_id: prod, unit: 'base', qty: 1, unit_cost: 1, supplier_id: 999 }] }, inv), /supplier not found/);
 });
+
+// EASYMED_REVIEW inventory-procurement-5 — «Единица» строки Excel переписывала base_unit
+// и unit существующего товара, а on_hand, avg_cost и pack_factor оставались прежними:
+// 2000 мл превращались в 2000 «фл». Теперь у товара с остатком или движениями единица
+// не меняется: единица закупки пересчитывается через pack_factor (Кол-во, Себестоимость,
+// Мин. остаток), иная единица отклоняется с номером строки.
+test('import_products_excel: «Единица» never relabels existing stock; the purchase unit is converted', () => {
+  const { db } = seed();
+  const id = db.prepare(`INSERT INTO products (name, unit, base_unit, purchase_unit, pack_factor, on_hand, avg_cost)
+    VALUES ('Физраствор','мл','мл','фл',200,2000,25)`).run().lastInsertRowid;
+  const get = () => ({ ...db.prepare('SELECT base_unit, unit, purchase_unit, pack_factor, on_hand, avg_cost, reorder_level FROM products WHERE id=?').get(id) });
+  const lastMove = () => ({ ...db.prepare("SELECT qty, unit_cost FROM stock_movements WHERE product_id=? AND reference_type='import' ORDER BY id DESC LIMIT 1").get(id) });
+
+  // Лист во флаконах: 5 фл по 6000 за фл -> +1000 мл по 30 за мл.
+  importProductsExcel(db, { rows: [{ name: 'Физраствор', unit: 'фл', qty: 5, unit_cost: 6000 }] }, inv);
+  let p = get();
+  assert.deepEqual([p.base_unit, p.unit, p.purchase_unit, p.pack_factor], ['мл', 'мл', 'фл', 200], 'единицы товара не тронуты');
+  assert.equal(p.on_hand, 3000);
+  assert.equal(p.avg_cost, 26.67);   // (25*2000 + 30*1000) / 3000
+  assert.deepEqual(lastMove(), { qty: 1000, unit_cost: 30 });
+
+  // Строка только про «Мин. остаток», во флаконах: 2 фл = 400 мл; единица та же.
+  importProductsExcel(db, { rows: [{ name: 'Физраствор', unit: 'фл', reorder_level: 2 }] }, inv);
+  p = get();
+  assert.deepEqual([p.base_unit, p.unit, p.on_hand, p.reorder_level], ['мл', 'мл', 3000, 400]);
+
+  // Своя единица (в любом регистре) — как раньше, без пересчёта.
+  importProductsExcel(db, { rows: [{ name: 'Физраствор', unit: 'МЛ', qty: 100, unit_cost: 30 }] }, inv);
+  p = get();
+  assert.deepEqual([p.base_unit, p.unit, p.on_hand], ['мл', 'мл', 3100]);
+
+  // Третья единица у товара с остатком — строка отклонена по номеру, файл не применён.
+  const before = get();
+  assert.throws(() => importProductsExcel(db, { rows: [
+    { name: 'Шприц 2мл', unit: 'шт' },
+    { name: 'Физраствор', unit: 'шт', qty: 1 },
+  ] }, inv), (e) => /Строка 3/.test(e.message) && /«шт»/.test(e.message) && /«мл»/.test(e.message));
+  assert.deepEqual(get(), before);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM products WHERE name='Шприц 2мл'").get().n, 0);
+
+  // Товар без остатка и без движений можно переименовать в другую единицу, как раньше.
+  const fresh = db.prepare("INSERT INTO products (name, unit, base_unit, on_hand) VALUES ('Перчатки','пар','пар',0)").run().lastInsertRowid;
+  importProductsExcel(db, { rows: [{ name: 'Перчатки', unit: 'шт' }] }, inv);
+  assert.equal(db.prepare('SELECT base_unit FROM products WHERE id=?').get(fresh).base_unit, 'шт');
+});
+
+// EASYMED_REVIEW inventory-procurement-11 — клиент пропускает пустые строки листа, а
+// сервер считал номер строки как индекс + 2: после любой пустой строки ошибка называла
+// не ту строку Excel. Клиент теперь шлёт настоящий номер строки листа в _row, и сервер
+// называет его. Без _row (или с негодным) — индекс + 2, как раньше.
+test('import_products_excel names the real sheet row from _row (blank rows skipped by the client)', () => {
+  const { db } = seed();
+  // Лист: 1 — шапка, 2 — хорошая строка, 3 — пустая (клиент её не шлёт), 4 — плохое «Кол-во».
+  assert.throws(() => importProductsExcel(db, { rows: [
+    { _row: 2, name: 'Товар А', qty: 5 },
+    { _row: 4, name: 'Товар Б', qty: 'пять' },
+  ] }, inv), /Строка 4: «Кол-во» должно быть числом/);
+  assert.throws(() => importProductsExcel(db, { rows: [
+    { _row: 2, name: 'Товар А', qty: 5 },
+    { _row: 7, name: '' },
+  ] }, inv), /Строка 7: «Название» обязательно/);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM products').get().n, 1, 'всё или ничего: ничего не создано');
+
+  // Без _row или с негодным _row — индекс + 2.
+  for (const bad of [undefined, null, 0, 1, 1.5, '4', -3, 2_000_000]) {
+    assert.throws(() => importProductsExcel(db, { rows: [
+      { name: 'Товар А', qty: 5 },
+      { _row: bad, name: 'Товар Б', qty: 'пять' },
+    ] }, inv), /Строка 3: «Кол-во»/, `_row = ${String(bad)}`);
+  }
+});

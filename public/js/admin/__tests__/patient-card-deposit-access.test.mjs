@@ -32,5 +32,6 @@ test('в «Балансе счёта» без доступа нет суммы �
 });
 
 test('после отказа карточка перерисовывается, а не висит на «…»', () => {
-  assert.match(src, /\.catch\(\(e\) => \{\s*depBal = \{ balance: 0, rows: \[\], forbidden: isForbidden\(e\) \};\s*depBalBusy = false;\s*if \(patient\) \{ paintHeader\(\); paintBody\(\); \}/);
+  // DEPOSIT_REFRESH_V1 — ответ, начатый до reload(), отбрасывается (строка-сторож перед присвоением).
+  assert.match(src, /\.catch\(\(e\) => \{\s*(?:if \(gen !== depBalGen\) return;[^\n]*\s*)?depBal = \{ balance: 0, rows: \[\], forbidden: isForbidden\(e\) \};\s*depBalBusy = false;\s*if \(patient\) \{ paintHeader\(\); paintBody\(\); \}/);
 });

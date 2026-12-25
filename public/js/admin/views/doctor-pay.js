@@ -176,8 +176,11 @@ export async function renderDoctorPay(container) {
     }
 
     const countEl = h('span', { class: 'muted', style: { fontSize: '12.5px' } });
+    // DOCTOR_PAY_I18N_V1 — строка с полями, а не склейка кусков: её можно перевести.
     function updateCount() {
-        countEl.textContent = 'Услуг: ' + selSvc.size + (mode === 'selected' ? ' · Врачей: ' + selDoc.size : ' · Все врачи');
+        countEl.textContent = mode === 'selected'
+            ? fmt('Услуг: {s} · Врачей: {d}', { s: selSvc.size, d: selDoc.size })
+            : fmt('Услуг: {s} · Все врачи', { s: selSvc.size });
     }
     updateCount();
 

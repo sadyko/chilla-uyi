@@ -7,7 +7,7 @@
 // без перезагрузки страницы. Не удалось перечитать — печатаем с тем, что было
 // известно при загрузке: бланк важнее свежей шапки.
 import { supabase } from '../supabase.js';
-import { refreshClinicContext } from './clinic-context.js?v=localclinic2';   // тот же адрес модуля, что у admin.js
+import { refreshClinicContext } from './clinic-context.js?v=fin2';   // тот же адрес модуля, что у admin.js
 
 const text = (v) => String(v || '').trim();
 
@@ -21,7 +21,7 @@ export async function loadPrintBranding() {
     // Настройки печати знают, чья шапка главнее: «Компания» или своя, заданная в
     // конструкторе документов (useCompanyIdentity).
     let s = {};
-    try { s = (await import('./views/doc-settings.js?v=sep04cut')).loadDocSettings() || {}; }
+    try { s = (await import('./views/doc-settings.js?v=fin2')).loadDocSettings() || {}; }
     catch (e) { console.warn('[print] doc settings:', (e && e.message) || e); }   // без шапки бланк всё равно печатается
 
     return {

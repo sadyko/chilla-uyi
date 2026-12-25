@@ -9,6 +9,7 @@
 
 import { ingestMessage } from '../../lis/ingest.js';
 import { orderIdFrom } from '../../../public/js/shared/lab-sample-id.js';
+import { labAccession } from '../../../public/js/admin/views/lab-doc.js';
 import { LAB_INBOX_ROLES, holdsAnyRole } from '../../../public/js/shared/lab-access.js';   // LAB_ACCESS_V1
 
 class RpcError extends Error {
@@ -68,12 +69,26 @@ export function labInboxAttach(db, args, user) {
   const msg = db.prepare('SELECT * FROM lab_device_messages WHERE id = ?').get(id);
   if (!msg) throw new RpcError('Сообщение не найдено.', 404);
   if (msg.resolved_at) throw new RpcError('Это сообщение уже разобрано.', 400);
+  // EASYMED_REVIEW lab-diagnostics-8 — в неразобранном сообщении нет результатов:
+  // повторный приём снова его отвергнет и ничего не запишет. Раньше привязка всё
+  // равно отвечала «ок», закрывала исходное как «привязано вручную…» и оставляла
+  // в лотке новую открытую копию.
+  if (msg.status === 'rejected') {
+    throw new RpcError('Это сообщение не разобрано: результатов в нём нет, привязывать нечего. '
+      + 'Уберите его из лотка, а результат отправьте с прибора ещё раз.', 400);
+  }
 
   const vs = db.prepare(`
     SELECT vs.*, s.is_lab FROM visit_services vs
       JOIN services s ON s.id = vs.service_id WHERE vs.id = ?`).get(vsId);
   if (!vs) throw new RpcError(`Заказ ${vsId} не найден.`, 400);
   if (!vs.is_lab) throw new RpcError(`Заказ ${vsId} — не лабораторная услуга.`, 400);
+  // EASYMED_REVIEW lab-diagnostics-1 — привязка переписала бы числа выданного
+  // результата, а подпись осталась бы на месте. Выданное правят только руками.
+  if (vs.status === 'completed') {
+    throw new RpcError(`Заказ ${labAccession(vsId)} уже выдан: результат из лотка в него не записывается. `
+      + 'Если его нужно исправить, внесите значение вручную в бланк заказа.', 400);
+  }
 
   // Повторный прогон приёма с явным заказом. Он сам запишет новую строку в
   // лоток с исходом; старую закрываем ссылкой на заказ.
@@ -100,6 +115,10 @@ export function labInboxDismiss(db, args, user) {
   if (!Number.isInteger(id) || id <= 0) throw new RpcError('id обязателен.', 400);
   const msg = db.prepare('SELECT * FROM lab_device_messages WHERE id = ?').get(id);
   if (!msg) throw new RpcError('Сообщение не найдено.', 404);
+  // EASYMED_REVIEW lab-diagnostics-8 — разобранное (привязанное или уже убранное)
+  // не переписываем: со второго, устаревшего экрана «Убрать» заменял запись о
+  // привязке на «убрано из лотка», хотя результат уже лежал в бланке.
+  if (msg.resolved_at) throw new RpcError('Это сообщение уже разобрано.', 400);
 
   const why = String((args && args.reason) || '').trim().slice(0, 200);
   db.prepare(`UPDATE lab_device_messages

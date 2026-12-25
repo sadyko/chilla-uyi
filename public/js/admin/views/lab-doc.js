@@ -46,9 +46,27 @@ export function labPosFor(x) {
 
 // 'YYYY-MM-DD…' -> 'DD.MM.YYYY'. Пустая строка, если даты нет или она не в том
 // виде: в шапке бланка лучше прочерк, чем 'Invalid Date'.
+//
+// EASYMED_REVIEW lab-diagnostics-10 — метка времени (забор, ввод, проверка) лежит
+// в базе в UTC («…Z»; datetime() SQLite без пояса — тоже UTC), а дата бланка —
+// по Ташкенту: UTC+5, летнего времени в Узбекистане нет. Первые десять символов
+// давали дату UTC: подписанное в 02:30 24-го печаталось «Выдан 23.12». Дата без
+// времени (день рождения, день визита) не сдвигается.
+const CLINIC_UTC_OFFSET_MS = 5 * 60 * 60 * 1000;
+const STAMP_RE = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/i;
 export function fmtDMY(iso) {
-    const s = String(iso == null ? '' : iso).slice(0, 10);
-    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s.split('-').reverse().join('.') : '';
+    const raw = String(iso == null ? '' : iso).trim();
+    let s = raw.slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
+    const m = STAMP_RE.exec(raw);
+    if (m) {
+        let zone = (m[3] || 'Z').toUpperCase();
+        if (/^[+-]\d{2}$/.test(zone)) zone += ':00';
+        else if (/^[+-]\d{4}$/.test(zone)) zone = zone.slice(0, 3) + ':' + zone.slice(3);
+        const ms = Date.parse(`${m[1]}T${m[2]}${zone}`);
+        if (Number.isFinite(ms)) s = new Date(ms + CLINIC_UTC_OFFSET_MS).toISOString().slice(0, 10);
+    }
+    return s.split('-').reverse().join('.');
 }
 
 export function labSexRu(gender) {

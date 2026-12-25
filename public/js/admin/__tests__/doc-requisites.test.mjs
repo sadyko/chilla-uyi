@@ -115,9 +115,9 @@ after(() => { server.close(); server.closeAllConnections(); });
 const i18n = await import('../i18n.js');
 i18n.setLang('ru');
 const { supabase } = await import('../../supabase.js');
-const { initClinicContext, ensureClinicContext } = await import('../clinic-context.js?v=localclinic2');
+const { initClinicContext, ensureClinicContext } = await import('../clinic-context.js?v=fin2');
 // Тот же адрес модуля, что у admin.js и всех экранов печати: один экземпляр.
-const docSettings = await import('../views/doc-settings.js?v=sep04cut');
+const docSettings = await import('../views/doc-settings.js?v=fin2');
 const { renderDocumentsSettings } = await import('../views/documents-settings.js');
 
 // ---- помощники ----

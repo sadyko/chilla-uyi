@@ -1,9 +1,13 @@
 // Item picker modal — "Dispense clinic item(s)" surface. DISPENSE_ITEM_V1
 //
-// Lists the clinic's `clinic_items` (active products: medications,
-// consumables, etc.) with a search box, the current branch on-hand (when a
-// single branch is resolvable, otherwise the sum across branches), price, and
-// unit/form/strength meta.
+// Lists the clinic's active `products` (medications, consumables, etc.) with a
+// search box, the stock on hand, the price and the unit.
+//
+// EASYMED_REVIEW doctor-workspace-3 — the catalogue used to be read from
+// `clinic_items` + `item_stock` (the cloud schema). The local /api/db has neither
+// table, so every role got 403 «unknown table», the list was always empty and
+// nothing could be dispensed. The table is `products`: on_hand lives on the row,
+// and sale_price is the price dispense_visit_item / dispense_admission_item bill.
 //
 // DISPENSE_MULTI_V1 — multi-item cart: clicking a product ADDS it to a list;
 // each line has its own quantity + unit; one confirm dispenses them all. On
@@ -23,7 +27,6 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast } from '../ui.js';
-import { currentClinicId } from '../tenant-tables.js';
 import { gw } from '../gateway.js';   // ITEM_UNIT_V1 — persist a corrected catalog unit
 
 // ITEM_UNIT_V1 — dispensing counts in the item's unit and price is per unit, so
@@ -42,18 +45,16 @@ export function openItemPickerModal({
     title        = 'Выдать товары',
     confirmLabel = 'Выдать',
     confirmIcon  = 'Check',
-    branchId     = null,             // optional — scope on-hand to this branch when known
     initialSearch = '',              // RX_DISPENSE_V1 — prefill the search (e.g. from an Rx line)
 } = {}) {
     const overlay = h('div', { class: 'modal', style: { zIndex: '135' } });
     overlay.appendChild(h('div', { class: 'modal-backdrop', onclick: () => close() }));
 
     const state = {
-        items:    [],     // [{ id, name, unit, form, strength, price, active, _onHand }]
+        items:    [],     // [{ id, name, unit, price, is_drug, _onHand }]
         search:   initialSearch || '',
         lines:    [],     // DISPENSE_MULTI_V1 — cart: [{ item, qty, unit }]
         loading:  true,
-        branchId: branchId || null,
     };
 
     const card = h('div', { class: 'modal-card modal-compact', style: {   // PROD_BILL_OPTIN_V1 — not fullscreen
@@ -103,23 +104,19 @@ export function openItemPickerModal({
 
     // --- load -------------------------------------------------------------
     (async () => {
-        const cid = currentClinicId();
-        if (!cid) {
-            state.loading = false;
-            toast('Нет контекста клиники — список товаров недоступен.', 'fail');
-            renderList();
-            return;
-        }
         try {
             const { data: items, error } = await supabase
-                .from('clinic_items')
-                .select('id, name, unit, form, strength, price, active, is_drug')
-                .eq('company_id', cid)
+                .from('products')
+                .select('id, name, unit, base_unit, sale_price, on_hand, is_drug')
                 .eq('active', true)
                 .order('is_drug', { ascending: false }).order('name');
             if (error) throw error;
-            state.items = (items || []).map(it => ({ ...it, _onHand: null }));
-            await loadOnHand(cid);
+            state.items = (items || []).map(it => ({
+                id: it.id, name: it.name, is_drug: it.is_drug,
+                unit: it.unit || it.base_unit || '',
+                price: Number(it.sale_price || 0),
+                _onHand: it.on_hand,
+            }));
         } catch (err) {
             toast(err?.message || String(err), 'fail');
             state.items = [];
@@ -128,31 +125,6 @@ export function openItemPickerModal({
             renderList();
         }
     })();
-
-    async function loadOnHand(cid) {
-        try {
-            if (!state.branchId) {
-                const { data: brs } = await supabase
-                    .from('branches').select('id').eq('company_id', cid);
-                if (Array.isArray(brs) && brs.length === 1) state.branchId = brs[0].id;
-            }
-            let q = supabase.from('item_stock')
-                .select('item_id, branch_id, qty_on_hand')
-                .eq('company_id', cid);
-            if (state.branchId) q = q.eq('branch_id', state.branchId);
-            const { data: stock, error } = await q;
-            if (error) throw error;
-            const byItem = {};
-            for (const s of (stock || [])) {
-                byItem[s.item_id] = (byItem[s.item_id] || 0) + Number(s.qty_on_hand || 0);
-            }
-            for (const it of state.items) {
-                if (it.id in byItem) it._onHand = byItem[it.id];
-            }
-        } catch (err) {
-            console.warn('[item-picker] on-hand load failed:', err?.message || err);
-        }
-    }
 
     function filtered() {
         const t = state.search.trim().toLowerCase();

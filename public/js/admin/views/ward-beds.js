@@ -14,14 +14,14 @@ import { selectionState, toggleAll } from '../../shared/line-selection.js?v=ls1'
 import { CAT_ORDER, categoryOf, filterCatalog, categoryCounts } from '../../shared/service-categories.js';   // SERVICE_CATALOG_FILTER_V1   // ACCOMMODATION_AS_SERVICE_V1
 import { h, Icon, clear, toast, Tag, field, fmtDateTime, initials } from '../ui.js';
 import { tr } from '../i18n.js';
-import { loadMotherForPatient, addPatientRelationship, removePatientRelationship, loadChildrenForPatient } from '../data.js';   // MOTHER_LINK_V1, CHILD_LINK_V1
+import { loadMotherForPatient, addPatientRelationship, removePatientRelationship, loadChildrenForPatient } from '../data.js?v=fin2';   // MOTHER_LINK_V1, CHILD_LINK_V1
 import { babyAge, ymdLocal } from '../../shared/baby-sheet.js?v=bv1';   // CHILD_LINK_V1 — возраст ребёнка в днях
 import { isBaby } from '../../shared/mother-link.js';   // MOTHER_LINK_V1
 import { searchableSelect } from './searchable-select.js?v=ss2';   // SEARCHABLE_SELECT_V1
 import { searchTokens, searchOrTerms } from '../patient-search.js?v=ps3';   // PATIENT_SEARCH_ORDER_V1
 import { renderAdmissionHealth } from './admission-health.js?v=ahx3';   // ADMISSION_HEALTH_V1
-import { admissionFormCard } from './admission-forms.js?v=af1';   // ADMISSION_FORMS_V1
-import { babyHourlyCard } from './baby-hourly.js?v=bh2';   // BABY_HOURLY_V1
+import { admissionFormCard } from './admission-forms.js?v=fin2';   // ADMISSION_FORMS_V1
+import { babyHourlyCard } from './baby-hourly.js?v=fin2';   // BABY_HOURLY_V1
 import { bookingModal, bookingsTab, bookingLine, isDue } from './bed-bookings.js?v=bb1';   // BED_BOOKING_V1
 import { nextBookingForBed } from '../../shared/bed-bookings.js';   // BED_BOOKING_V1
 import { todayYmd } from '../../shared/admission-forms.js';   // BED_BOOKING_V1
@@ -32,9 +32,9 @@ import { todayYmd } from '../../shared/admission-forms.js';   // BED_BOOKING_V1
 // сохраняется как черновик. Общий экземпляр означал бы, что открытое отсюда
 // окно стирает этот черновик своим resetState(). Отдельная метка даёт
 // отдельный экземпляр — черновик регистратуры остаётся нетронутым.
-import { patientFormCard, openDuplicatePatientDialog } from './registration.js?v=pf1';
+import { patientFormCard, openDuplicatePatientDialog } from './registration.js?v=fin2pf';
 // WARD_DECIDES_V1 — тип койки берётся у её палаты, своего у койки нет.
-import { bedType, wardRate, wardsTakenWhole, bedBlockedByWholeWard } from '../../shared/ward-rate.js?v=wr4';
+import { bedType, wardRate, wardsTakenWhole, bedBlockedByWholeWard, wardHasWholePrice } from '../../shared/ward-rate.js?v=wr4';
 
 const STATUS = {
     free:        { label: 'Free',        bg: 'var(--ok-50, #e9f7ef)',   fg: 'var(--ok-700, #1a7a44)',   bd: 'var(--ok-200, #bde5cd)' },
@@ -1085,7 +1085,11 @@ function bedDetailModal(bed, ward, adm, root) {
             // ACCOMMODATION_AS_SERVICE_V1 — проживание попадает в счёт ТОЛЬКО по
             // этой кнопке. Клиника, которая за койку не берёт, просто её не
             // нажимает; выписка сама ничего больше не выставляет.
-            accommodationBox(adm, est, reloadAll),
+            // EASYMED_REVIEW clinical-inpatient-8 — после внесения тот же путь,
+            // что у услуг (afterLineAdd): у плательщика кнопки «Сформировать
+            // счёт» нет, и строка проживания без автосписания оставалась
+            // невыставленной навсегда.
+            accommodationBox(adm, est, afterLineAdd),
         ));
         // ADMISSION_FORMS_V1 — документ госпитализации (справка ребёнка или
         // чек-лист матери) стоит под «Проживанием».
@@ -1606,7 +1610,17 @@ function bedDetailModal(bed, ward, adm, root) {
     // -- перевод --
     function transferDialog() {
         const bedSel = h('select', null, h('option', { value: '' }, 'Выберите свободную койку…'));
-        for (const b of (bedsCache || []).filter(b => b.active && b.status === 'free' && b.id !== adm.bed_id)) {
+        // EASYMED_REVIEW clinical-inpatient-10 — правила палаты «целиком» те же,
+        // что на сервере (transfer_admission): не предлагаем койку, перевод на
+        // которую он отклонит. Сам переводимый пациент себе не сосед.
+        const others = ((_lastData && _lastData.admissions) || []).filter(a => a.id !== adm.id);
+        const takenWhole = wardsTakenWhole(others);
+        const busyWards = new Set(others.map(a => a.ward_id).filter(id => id != null));
+        const wardById = new Map(((_lastData && _lastData.wards) || []).map(w => [w.id, w]));
+        const wholeOk = (b) => adm.whole_ward !== 1 || b.ward_id === adm.ward_id || !_lastData
+            || (!busyWards.has(b.ward_id) && wardHasWholePrice(wardById.get(b.ward_id)));
+        for (const b of (bedsCache || []).filter(b => b.active && b.status === 'free' && b.id !== adm.bed_id
+                && !bedBlockedByWholeWard(b, takenWhole) && wholeOk(b))) {
             bedSel.appendChild(h('option', { value: String(b.id) }, (b.wards && b.wards.name ? b.wards.name + ' · ' : '') + b.code));
         }
         const reasonInp = h('input', { type: 'text', placeholder: 'Причина (необязательно)' });
@@ -1623,18 +1637,46 @@ function bedDetailModal(bed, ward, adm, root) {
     }
 
     // -- выписка (существующий RPC discharge_patient) --
-    function dischargeDialog() {
+    // EASYMED_REVIEW clinical-inpatient-2 — выписка счёт НЕ создаёт
+    // (ACCOMMODATION_AS_SERVICE_V1), а окно обещало «Итог посчитает сервер и
+    // добавит в новый счёт», и тост — «счёт за проживание в кассе». Выписанный
+    // пациент уходит с табло коек, и невнесённое проживание и строки без счёта
+    // выставить становилось негде. Окно теперь говорит, что осталось без счёта,
+    // пока это ещё можно выставить. Остаток проживания — от сервера
+    // (accommodation_state), свежий на момент открытия окна.
+    async function dischargeDialog() {
+        await refreshAccommodation(adm.id, _accBoxRepaint[adm.id]);
+        const acc = _accState[adm.id];
         const est = estimateCharge(ward, adm, Number(adm.accommodation_discount_percent) || 0);
+        const accUnits = acc && acc.current ? acc.current.units : est.units;
+        const accNet = acc && acc.current ? acc.current.net : est.net;
+        const accDue = accUnits > 0 && accNet > 0 ? accNet : 0;
+        // Проживание уже посчитано строкой выше — здесь только услуги и товары.
+        const open = st.lines.filter(l => !l.invoice_item_id && l.billable && !isAccommodationLine(l));
+        const openSum = open.reduce((s, l) => s + Number(l.total || 0), 0);
+        const left = accDue + openSum;
+        const unit = tr(est.unitLabel === 'day' ? 'сут.' : 'ч.');
+        const sum = (n) => fmtPrice(n) + ' ' + tr('сум');
+        const row = (k, v) => h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '12px' } },
+            h('span', { class: 'muted' }, k), h('span', { style: { fontWeight: 600, whiteSpace: 'nowrap' } }, v));
         modal('Выписать пациента', 'Check',
             [h('div', { style: { fontSize: '13px', lineHeight: 1.6 } },
-                'Проживание (расчёт): ', h('b', null, fmtPrice(est.net) + ' сум'), h('br'),
-                'Итог посчитает сервер и добавит в новый счёт. Небиллованные услуги/товары выставите кнопкой «Сформировать счёт».')],
+                h('div', { style: { fontWeight: 700 } }, 'Выписка сама счёт не выставляет.'),
+                accDue > 0 ? row('Проживание, ещё не в счёте', accUnits + ' ' + unit + ' · ' + sum(accDue)) : null,
+                open.length ? row('Услуги и товары без счёта', open.length + ' · ' + sum(openSum)) : null,
+                h('div', { class: 'muted', style: { marginTop: '6px' } }, left > 0
+                    ? 'Внесите проживание и сформируйте счёт до выписки: после выписки пациента не будет на табло коек.'
+                    : 'Всё выставлено в счёт.'))],
             'Выписать',
             async () => {
-                const { error } = await supabase.rpc('discharge_patient', {
-                    admission_id: adm.id, discount_percent: Number(adm.accommodation_discount_percent) || 0 });
+                // EASYMED_REVIEW clinical-inpatient-9 — скидку НЕ присылаем: сервер
+                // берёт сохранённую сам, а присланный процент он считает новой
+                // скидкой, и медсестра с регистратором получали отказ (403).
+                const { error } = await supabase.rpc('discharge_patient', { admission_id: adm.id });
                 if (error) { toast(error.message, 'fail'); return false; }
-                toast('Пациент выписан — счёт за проживание в кассе.', 'ok');
+                toast(left > 0
+                    ? tr('Пациент выписан. Без счёта осталось {sum} сум.').replace('{sum}', fmtPrice(left))
+                    : tr('Пациент выписан.'), left > 0 ? 'warn' : 'ok');
                 close(); await paint(root); return true;
             });
     }
@@ -1775,7 +1817,8 @@ function modal(title, icon, bodyEls, submitLabel, onSubmit, opts = {}) {
 // обновить — молча недосчитаться денег хуже, чем лишний раз спросить.
 const _accState = {};   // admission_id -> ответ accommodation_state
 
-// onChanged — перезагрузка всей консоли (reloadAll). Проживание становится
+// onChanged — перезагрузка всей консоли (afterLineAdd: reloadAll и, у
+// плательщика, автосписание на его счёт). Проживание становится
 // СТРОКОЙ в «Услугах», то есть меняет соседний список и итог по счёту, а не
 // только эту карточку. Без этого вызова строка появлялась лишь после F5:
 // карточка говорила «в счёте», а список услуг был пуст — и это выглядело как
@@ -1880,10 +1923,25 @@ function accommodationBox(adm, est, onChanged) {
             // кнопке и меняется вместе с числом в поле. Отдельной строки-формулы
             // «9 × 200 000 = …» больше нет: со скидкой она не сходилась.
             const btnLabel = h('span');
+            // EASYMED_REVIEW clinical-inpatient-4 — после перевода остаток стоит
+            // по палатам (current.parts от сервера): сутки в прежней палате — по
+            // её цене. Сверх остатка — вперёд, по текущей ставке. Так сумма на
+            // кнопке совпадает с тем, что выставит сервер.
+            const parts = (st && st.current && Array.isArray(st.current.parts)) ? st.current.parts : [];
+            const grossFor = (n) => {
+                let rest = n, g = 0;
+                for (const p of parts) {
+                    const k = Math.min(rest, Math.max(0, Number(p.units) || 0));
+                    g += k * (Number(p.rate) || 0);
+                    rest -= k;
+                    if (rest <= 0) break;
+                }
+                return g + Math.max(0, rest) * rate;
+            };
             const syncSum = () => {
                 let n = Math.round(Number(unitsInp.value) || 0);
                 n = Math.max(1, Math.min(maxUnits, n));
-                const net = Math.round(n * rate * (1 - pct / 100));
+                const net = Math.round(grossFor(n) * (1 - pct / 100));
                 btnLabel.textContent = ' ' + tr('Внести в счёт') + ' · ' + fmtPrice(net) + ' ' + tr('сум');
             };
             unitsInp.addEventListener('input', syncSum);

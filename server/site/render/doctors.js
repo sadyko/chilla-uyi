@@ -82,32 +82,36 @@ export function renderDoctors(db, lang, query) {
     .map(([label, total]) => ({ value: label, label, total }))
     .sort((a, b) => b.total - a.total || a.label.localeCompare(b.label, 'ru'));
 
-  const shown = [];
-  for (const d of all) {
-    const c = pickContent(d.content, lang);
-    if (!c.name) continue;
-    const sp = String(c.specialty || '').trim();
-    if (spec && sp !== spec) continue;
-    // Ищем по имени И специальности: посетитель набирает то «Алиев», то «лор».
-    const hay = (c.name + ' ' + sp).toLowerCase();
-    if (qLower && !hay.includes(qLower)) continue;
-    shown.push({ d, hay, sp });
-  }
-
-  const cards = shown
-    .map(({ d, hay, sp }) => {
+  // EASYMED_REVIEW public-site-3 — в разметку идут ВСЕ врачи с именем, а
+  // неподходящие под ?q=/?spec= лишь скрыты атрибутом hidden. Раньше сервер
+  // рисовал только подходящих, а живой фильтр (public/site/doctors.js) умеет
+  // лишь прятать и показывать уже нарисованное: после Enter в поиске, после
+  // перезагрузки или по ссылке с ?spec= чип «Все» показывал тот же огрызок,
+  // а остальные чипы — «ничего не найдено». Без JS вид прежний: скрытые
+  // карточки прячет CSS (.doctor-card[hidden]); первый apply() скрипта даёт
+  // ровно то же, что здесь.
+  let matched = 0;
+  const cards = all
+    .map((d) => {
+      const c = pickContent(d.content, lang);
+      if (!c.name) return '';
+      const sp = String(c.specialty || '').trim();
+      // Ищем по имени И специальности: посетитель набирает то «Алиев», то «лор».
+      const hay = (c.name + ' ' + sp).toLowerCase();
+      const show = (!spec || sp === spec) && (!qLower || hay.includes(qLower));
       const card = doctorCard(lang, d);
       if (!card) return '';
+      if (show) matched += 1;
       // data-search/data-spec — контракт для скрипта, тот же, что у услуг.
       return card.replace('<div class="doctor-card"',
-        `<div class="doctor-card" data-search="${esc(hay)}" data-spec="${esc(sp)}"`);
+        `<div class="doctor-card" data-search="${esc(hay)}" data-spec="${esc(sp)}"${show ? '' : ' hidden'}`);
     })
     .filter(Boolean)
     .join('');
 
   // Пустой результат обязан объяснять, ПОЧЕМУ пусто, и давать выход: иначе
   // человек решает, что сайт сломался, и уходит.
-  const none = `<p class="svc-none" data-doc-none${cards ? ' hidden' : ''}>${esc(t(lang, 'search.nothing'))}
+  const none = `<p class="svc-none" data-doc-none${matched ? ' hidden' : ''}>${esc(t(lang, 'search.nothing'))}
 <a class="svc-none__reset" href="/${lang}/doctors">${esc(t(lang, 'search.reset'))}</a></p>`;
 
   const body = `<section class="section docs-list">

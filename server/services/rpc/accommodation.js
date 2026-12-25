@@ -83,8 +83,14 @@ export function computeAccommodation(db, admission) {
   const wholeWard = admission.whole_ward === 1;
   const { mode, rate } = wardRate(ward, { wholeWard, surgical: surgicalTariff(db, admission) });
 
+  // EASYMED_REVIEW clinical-inpatient-2 — выписанный пациент больше не лежит.
+  // Срок считался до «сейчас» и после выписки: касса, вносившая проживание
+  // через 10 дней после двухдневного пребывания, выставляла 12 суток.
   const nowStr = db.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now') t").get().t;
-  let ms = Date.parse(nowStr) - Date.parse(admission.admitted_at);
+  const dischargedMs = admission.discharged_at ? Date.parse(admission.discharged_at) : NaN;
+  const endMs = Number.isFinite(dischargedMs) ? dischargedMs : Date.parse(nowStr);
+  const startMs = Date.parse(admission.admitted_at);
+  let ms = endMs - startMs;
   if (!(ms >= 0)) ms = 0;
 
   let units;
@@ -105,7 +111,9 @@ export function computeAccommodation(db, admission) {
   const billedUnits = invoicedUnits(db, admission.id);
   const dueUnits = Math.max(0, stayUnits - billedUnits);
 
-  const gross = round2(dueUnits * rate);
+  const price = unitPricer(db, admission, { ward, mode, rate, wholeWard, stayUnits, startMs, endMs });
+  const due = price(billedUnits, dueUnits);
+  const gross = due.gross;
   if (!Number.isFinite(gross) || gross > MAX_MONEY) {
     throw new RpcError('computed accommodation charge is too large.', 400);
   }
@@ -113,7 +121,81 @@ export function computeAccommodation(db, admission) {
   // units/gross/net — это ОСТАТОК: именно его вносят кнопкой и показывают на
   // экране. Полный срок отдаётся отдельно (stayUnits), чтобы карточка могла
   // сказать «лежит 3 сут., выставлено 1, к оплате 2».
-  return { ward, bed, mode, rate, wholeWard, units: dueUnits, stayUnits, billedUnits, gross, net, discountPct };
+  // rate — ставка ТЕКУЩЕЙ палаты (по ней идут сутки вперёд); parts — из каких
+  // палат сложился остаток, если пациента переводили.
+  return { ward, bed, mode, rate, wholeWard, units: dueUnits, stayUnits, billedUnits, gross, net, discountPct,
+           parts: due.parts, price };
+}
+
+// EASYMED_REVIEW clinical-inpatient-4 — сутки стоят столько, сколько палата,
+// в которой пациент их провёл.
+//
+// transfer_admission переписывает admissions.ward_id, и раньше весь
+// невыставленный срок считался по НОВОЙ палате: четыре ночи в палате за
+// 200 000 сразу после перевода в VIP за 600 000 выставлялись как 4 × 600 000.
+// Границы отрезков при этом уже лежали в admission_transfers.
+//
+// Правило: единица k срока — это [поступление + k·U, поступление + (k+1)·U),
+// обрезанная выпиской или «сейчас»; её цена — палата, где пациент был в
+// СЕРЕДИНЕ этой единицы (то есть где он провёл большую её часть). Единицы
+// сверх прожитого (оплата вперёд) — по текущей палате.
+//
+// Срок, выставленные и оплаченные вперёд сутки и возврат считаются как раньше
+// — меняется только цена каждой единицы. Палата с другим режимом (почасовая
+// против суточной) или пропавшая из справочника считается по текущей ставке,
+// как и до этого исправления: единицы разной длины в одну строку не сложить.
+function unitPricer(db, admission, { ward, mode, rate, wholeWard, stayUnits, startMs, endMs }) {
+  const marks = db.prepare(
+    `SELECT from_ward_id, to_ward_id, transferred_at FROM admission_transfers
+      WHERE admission_id = ? AND kind = 'transfer'`).all(admission.id)
+    .map((r) => ({ at: Date.parse(r.transferred_at), from: r.from_ward_id, to: r.to_ward_id }))
+    .filter((m) => Number.isFinite(m.at))
+    .sort((a, b) => a.at - b.at);
+
+  const currentId = ward ? ward.id : null;
+  const wards = new Map(currentId != null ? [[currentId, { ward, rate }]] : []);
+  const surgical = surgicalTariff(db, admission);
+  const priceOf = (wardId) => {
+    if (wardId == null) return null;
+    if (!wards.has(wardId)) {
+      const w = db.prepare('SELECT * FROM wards WHERE id = ?').get(wardId);
+      const r = w ? wardRate(w, { wholeWard, surgical }) : null;
+      wards.set(wardId, r && r.mode === mode ? { ward: w, rate: r.rate } : null);
+    }
+    return wards.get(wardId);
+  };
+  // Палата в момент t: до первого перевода — та, ИЗ которой перевели; после
+  // последнего — текущая (её и держит admissions.ward_id).
+  const wardAt = (t) => {
+    let i = -1;
+    while (i + 1 < marks.length && marks[i + 1].at <= t) i += 1;
+    if (i < 0) return marks[0].from;
+    return i === marks.length - 1 ? currentId : marks[i].to;
+  };
+  const unitMs = mode === 'daily' ? 86400000 : 3600000;
+  const current = { ward, rate };
+
+  return (from, count) => {
+    const n = Math.max(0, count);
+    if (!marks.length || n === 0) {
+      return { gross: round2(n * rate), parts: n ? [{ units: n, rate, ward }] : [] };
+    }
+    const parts = [];
+    let gross = 0;
+    for (let k = from; k < from + n; k += 1) {
+      let p = current;
+      if (k < stayUnits) {
+        const s = startMs + k * unitMs;
+        const e = Math.min(s + unitMs, endMs);
+        p = priceOf(wardAt(e > s ? (s + e) / 2 : s)) || current;
+      }
+      gross += p.rate;
+      const last = parts[parts.length - 1];
+      if (last && last.rate === p.rate && last.ward === p.ward) last.units += 1;
+      else parts.push({ units: 1, rate: p.rate, ward: p.ward });
+    }
+    return { gross: round2(gross), parts };
+  };
 }
 
 // Проживание узнаётся по notes-метке: своего типа у admission_services нет, а
@@ -133,9 +215,19 @@ function accommodationLine(db, admissionId) {
   ).get(admissionId);
 }
 
-const NOTE = (c) => `${ACCOMMODATION_NOTE_PREFIX} · ${c.ward ? c.ward.name : ''}`
-  + `${c.bed ? ' · койка ' + c.bed.code : ''} · ${c.units} ${c.mode === 'daily' ? 'сут.' : 'ч.'} × ${c.rate}`
-  + `${c.discountPct ? ' · скидка ' + c.discountPct + '%' : ''}`;
+// EASYMED_REVIEW clinical-inpatient-4 — если сутки пришлись на разные палаты,
+// в метке видно, сколько и по какой цене: «4 сут. × 200000 (201) + 2 сут. × 600000 (VIP)».
+const NOTE = (c) => {
+  const unit = c.mode === 'daily' ? 'сут.' : 'ч.';
+  const parts = (c.parts && c.parts.length) ? c.parts : [{ units: c.units, rate: c.rate, ward: c.ward }];
+  const single = parts.length === 1 && parts[0].ward === c.ward;
+  const body = single
+    ? `${c.units} ${unit} × ${parts[0].rate}`
+    : parts.map((p) => `${p.units} ${unit} × ${p.rate}${p.ward ? ' (' + p.ward.name + ')' : ''}`).join(' + ');
+  return `${ACCOMMODATION_NOTE_PREFIX} · ${c.ward ? c.ward.name : ''}`
+    + `${c.bed ? ' · койка ' + c.bed.code : ''} · ${body}`
+    + `${c.discountPct ? ' · скидка ' + c.discountPct + '%' : ''}`;
+};
 
 // Внести проживание в счёт госпитализации (или обновить уже внесённое).
 //
@@ -190,19 +282,36 @@ export function billAccommodation(db, args, user) {
         + (c.mode === 'daily' ? 'суток' : 'часов') + '. Проверьте число.', 400);
     }
     // Сумма считается ровно за выбранные сутки, скидка — от неё же.
+    // EASYMED_REVIEW clinical-inpatient-4 — каждая единица по своей палате
+    // (после перевода), сутки вперёд — по текущей.
     const units = rawUnits;
-    const gross = round2(units * c.rate);
+    const priced = c.price(c.billedUnits, units);
+    const gross = priced.gross;
     const net = round2(gross * (1 - c.discountPct / 100));
-    const part = { ...c, units, gross, net };
+    const part = { ...c, units, gross, net, parts: priced.parts };
+    // Цена за единицу в строке — до скидки, как и раньше; если сутки пришлись
+    // на палаты с разной ценой — средняя. Счёт берёт итог строки (total).
+    const unitPrice = priced.parts.length === 1 ? priced.parts[0].rate : round2(gross / units);
 
     // Только открытая строка: выставленную accommodationLine уже не вернёт.
     const existing = accommodationLine(db, id);
 
     if (existing) {
+      // EASYMED_REVIEW clinical-inpatient-6 — открытая строка проживания ОДНА.
+      //
+      // «Из счёта» (remove_admission_line_from_invoice) и отмена счёта
+      // возвращают выставленную строку в открытые. Остаток тогда снова включает
+      // её сутки, и обновлялась только новейшая строка — старая оставалась
+      // рядом, и те же сутки уходили в счёт дважды (3 суток за 2-дневный срок).
+      // Новейшая строка теперь несёт весь остаток, остальные открытые — лишние.
+      db.prepare(`DELETE FROM admission_services
+                   WHERE admission_id = ? AND notes LIKE '${ACCOMMODATION_NOTE_PREFIX}%'
+                     AND invoice_item_id IS NULL AND service_id IS NULL AND clinic_item_id IS NULL
+                     AND id <> ?`).run(id, existing.id);
       db.prepare(`UPDATE admission_services
                      SET ward_id = ?, bed_id = ?, quantity = ?, unit_price = ?, total = ?, notes = ?
                    WHERE id = ?`)
-        .run(c.ward ? c.ward.id : null, c.bed ? c.bed.id : null, units, c.rate, net, NOTE(part), existing.id);
+        .run(c.ward ? c.ward.id : null, c.bed ? c.bed.id : null, units, unitPrice, net, NOTE(part), existing.id);
       return { line: db.prepare('SELECT * FROM admission_services WHERE id = ?').get(existing.id), updated: true };
     }
 
@@ -210,7 +319,7 @@ export function billAccommodation(db, args, user) {
       INSERT INTO admission_services
         (admission_id, service_id, ward_id, bed_id, quantity, unit_price, total, status, notes, billable)
       VALUES (?, NULL, ?, ?, ?, ?, ?, 'added', ?, 1)
-    `).run(id, c.ward ? c.ward.id : null, c.bed ? c.bed.id : null, units, c.rate, net, NOTE(part));
+    `).run(id, c.ward ? c.ward.id : null, c.bed ? c.bed.id : null, units, unitPrice, net, NOTE(part));
 
     return { line: db.prepare('SELECT * FROM admission_services WHERE id = ?').get(info.lastInsertRowid), updated: false };
   })();
@@ -292,7 +401,11 @@ export function accommodationState(db, args, user) {
     paid: byPaid(true),
     // Выставлено, но касса денег ещё не получила.
     awaiting: byPaid(false),
-    current: { units: c.units, rate: c.rate, gross: c.gross, net: c.net, mode: c.mode, discount_pct: c.discountPct },
+    // parts — EASYMED_REVIEW clinical-inpatient-4: остаток по палатам (после
+    // перевода), чтобы сумма на кнопке «Внести в счёт» совпала с той, что
+    // выставит сервер. Без переводов — одна часть по текущей ставке.
+    current: { units: c.units, rate: c.rate, gross: c.gross, net: c.net, mode: c.mode, discount_pct: c.discountPct,
+               parts: c.parts.map((p) => ({ units: p.units, rate: p.rate })) },
     billed: line ? { id: line.id, units: line.quantity, rate: line.unit_price, total: line.total, invoiced: !!line.invoice_item_id } : null,
     // Снимок устарел — сумма выросла с момента внесения. Экран показывает это
     // и предлагает обновить: иначе клиника молча недосчитается денег.

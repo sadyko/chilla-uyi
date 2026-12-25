@@ -98,12 +98,18 @@ async function submit(root, label) {
     return calls.find(([n]) => n === 'cash_move');
 }
 
+// cashier-3 — статья больше не выбирается сама. Первая по id статья «Внести» в базе
+// клиники — «Аренда помещения (фотограф)» (прочий доход), у «Изъять» — расход: кассир,
+// вписавший только сумму, проводил доход от аренды или расход, о котором не думал.
+// Теперь первой стоит «— выберите статью —», и без выбора окно отказывает.
+const CHOOSE = '— выберите статью —';
+
 test('статьи из «Финансов»: имена в списке, уходят category_id и имя', async () => {
     cats = CATS;
     await desk.__test_tillCategories.load();
     const { root, sel, opts, amt } = open('out');
-    assert.deepEqual(opts().map((o) => textOf(o).trim()), ['Хозяйственные товары', 'Инкассация']);
-    assert.deepEqual(opts().map((o) => o.value), ['20', '43']);
+    assert.deepEqual(opts().map((o) => textOf(o).trim()), [CHOOSE, 'Хозяйственные товары', 'Инкассация']);
+    assert.deepEqual(opts().map((o) => o.value), ['', '20', '43']);
     sel.value = '43';
     amt.value = '200000';
     const sent = await submit(root, 'Изъять');
@@ -113,11 +119,29 @@ test('статьи из «Финансов»: имена в списке, ухо
     assert.equal(sent[1].kind, 'out');
 
     const inn = open('in');
-    assert.deepEqual(inn.opts().map((o) => textOf(o).trim()), ['Спонсорская помощь', 'Размен из казначейства']);
+    assert.deepEqual(inn.opts().map((o) => textOf(o).trim()), [CHOOSE, 'Спонсорская помощь', 'Размен из казначейства']);
+    inn.sel.value = '1';
     inn.amt.value = '50000';
     const s2 = await submit(inn.root, 'Внести');
-    assert.equal(s2[1].category_id, 1, 'первая статья выбрана сразу');
+    assert.equal(s2[1].category_id, 1);
     assert.equal(s2[1].article, 'Спонсорская помощь');
+});
+
+test('статья не выбрана заранее: только сумма — отказ «Выберите статью из списка.», на сервер ничего', async () => {
+    cats = {
+        in: [{ id: 3, name: 'Аренда помещения (фотограф)', internal: false }, { id: 46, name: 'Возврат подотчётных средств', internal: false }],
+        out: [{ id: 9, name: 'Коммунальные услуги', internal: false }],
+    };
+    await desk.__test_tillCategories.load();
+    for (const [kind, label] of [['in', 'Внести'], ['out', 'Изъять']]) {
+        const { root, sel, opts, amt } = open(kind);
+        assert.equal(sel.value, '', kind + ': статья не выбрана');
+        assert.equal(textOf(opts()[0]).trim(), CHOOSE);
+        amt.value = '100000';
+        const sent = await submit(root, label);
+        assert.equal(sent, undefined, kind + ': без статьи cash_move не уходит');
+        assert.match(textOf(lastToast()), /Выберите статью из списка/);
+    }
 });
 
 test('список ещё не пришёл: прежние тексты без «Зарплата / аванс», уходит только article', async () => {
@@ -136,9 +160,10 @@ test('список ещё не пришёл: прежние тексты без 
 test('открыли до списка — список подменяется, как только пришёл', async () => {
     desk.__test_tillCategories.set(null);
     cats = CATS;
-    const { root, opts, amt } = open('out');
+    const { root, sel, opts, amt } = open('out');
     await tick();
-    assert.deepEqual(opts().map((o) => textOf(o).trim()), ['Хозяйственные товары', 'Инкассация']);
+    assert.deepEqual(opts().map((o) => textOf(o).trim()), [CHOOSE, 'Хозяйственные товары', 'Инкассация']);
+    sel.value = '20';
     amt.value = '10000';
     const sent = await submit(root, 'Изъять');
     assert.equal(sent[1].category_id, 20);

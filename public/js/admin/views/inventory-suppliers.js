@@ -3,8 +3,8 @@
 // (registry: delete roles []).
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, field, checkField } from '../ui.js';
-import { fetchGuard } from './inventory-shared.js';
-import { phoneInput } from '../phone-input.js?v=ph1';
+import { fetchGuard } from './inventory-shared.js?v=fin2';
+import { phoneInput } from '../phone-input.js?v=fin2';
 
 const refs = { tbody: null, emptyEl: null, totalEl: null };
 
@@ -74,9 +74,9 @@ function paintRows(rows) {
             onclick: () => openSupplierModal(s, fetchAndPaint),
         },
             h('td', { class: 'cell-strong' }, s.name || '—'),
-            h('td', null, s.contact || '—'),
+            h('td', null, s.contact_name || '—'),
             h('td', null, s.phone || '—'),
-            h('td', { class: 'muted' }, s.note || ''),
+            h('td', { class: 'muted' }, s.notes || ''),
             h('td', null, Tag(s.active ? 'Активен' : 'Неактивен', { kind: s.active ? 'ok' : '', dot: true })),
         ));
     }
@@ -89,9 +89,10 @@ export function openSupplierModal(s, onSaved) {
     overlay.appendChild(h('div', { class: 'modal-backdrop', onclick: close }));
 
     const nameInp = h('input', { type: 'text', required: true, value: s ? (s.name || '') : '' });
-    const contactInp = h('input', { type: 'text', value: s ? (s.contact || '') : '' });
+    // Колонки suppliers — contact_name и notes (mig 028): чужой ключ /api/db молча отбросил бы.
+    const contactInp = h('input', { type: 'text', value: s ? (s.contact_name || '') : '' });
     const phoneInp = phoneInput('phone', '+998 90 000 00 40', { value: s ? s.phone : '' });
-    const noteInp = h('input', { type: 'text', value: s ? (s.note || '') : '' });
+    const noteInp = h('input', { type: 'text', value: s ? (s.notes || '') : '' });
     const activeChk = h('input', { type: 'checkbox', checked: s ? !!s.active : true });
 
     const saveBtn = h('button', { class: 'btn btn-primary', type: 'button' }, isEdit ? 'Сохранить' : 'Добавить');
@@ -106,9 +107,9 @@ export function openSupplierModal(s, onSaved) {
         try {
             const payload = {
                 name,
-                contact: contactInp.value.trim(),
-                phone:   phoneInp.value.trim(),
-                note:    noteInp.value.trim(),
+                contact_name: contactInp.value.trim(),
+                phone:        phoneInp.value.trim(),
+                notes:        noteInp.value.trim(),
                 active:  activeChk.checked ? 1 : 0,
             };
             const { error } = isEdit

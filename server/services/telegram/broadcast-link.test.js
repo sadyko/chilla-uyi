@@ -86,3 +86,77 @@ test('при длинном тексте кнопка под текстом, а 
   assert.ok(textMsg, 'текст ушёл отдельным сообщением');
   assert.ok(textMsg.body.reply_markup, 'кнопка под текстом');
 });
+
+// EASYMED_REVIEW telegram-7 — короткий текст уходит ПОДПИСЬЮ к фото или файлу,
+// и кнопка обязана быть под ней. sendPhoto/sendDocument принимали только
+// подпись и имя файла, а reply_markup, который передавала рассылка, молча
+// терялся: предпросмотр показывал кнопку, пациенты получали фото без неё.
+// Фото проверяется на обоих путях: первая отправка — multipart с байтами,
+// следующие — JSON с file_id.
+function filesHarness() {
+  const calls = [];
+  return {
+    calls,
+    deps: {
+      fetchImpl: async (url, opts) => {
+        const method = String(url).split('/').pop();
+        let markup = null;
+        if (opts.body instanceof FormData) {
+          const raw = opts.body.get('reply_markup');
+          markup = raw == null ? null : JSON.parse(raw);
+        } else {
+          markup = JSON.parse(opts.body).reply_markup || null;
+        }
+        calls.push({ method, multipart: opts.body instanceof FormData, markup });
+        return { ok: true, status: 200, json: async () => ({ ok: true, result: {
+          message_id: calls.length, photo: [{ file_id: 'PHOTO-1', width: 1280 }] } }) };
+      },
+    },
+  };
+}
+const BUTTON = { url: 'https://novomedics.uz', text: 'Записаться' };
+const KEYBOARD = [[{ text: 'Записаться', url: 'https://novomedics.uz' }]];
+
+test('короткий текст с фото: кнопка под подписью у каждого получателя', async () => {
+  const { db, bcId } = seed(['100', '200']);
+  const h = filesHarness();
+  const image = { buffer: Buffer.from('x'), filename: 'a.jpg', kind: 'photo' };
+  await runBroadcast(db, 'T', bcId, 'Скидка на УЗИ', h.deps, image, BUTTON);
+
+  assert.deepEqual(h.calls.map((c) => [c.method, c.multipart]), [['sendPhoto', true], ['sendPhoto', false]],
+    'первому — байты, второму — file_id; отдельного текста нет');
+  for (const c of h.calls) assert.deepEqual(c.markup && c.markup.inline_keyboard, KEYBOARD, 'кнопка под фото');
+});
+
+test('короткий текст с PDF: кнопка под подписью к файлу', async () => {
+  const { db, bcId } = seed(['100']);
+  const h = filesHarness();
+  const file = { buffer: Buffer.from('%PDF'), filename: 'price.pdf', kind: 'document' };
+  await runBroadcast(db, 'T', bcId, 'Прайс', h.deps, file, BUTTON);
+
+  assert.deepEqual(h.calls.map((c) => c.method), ['sendDocument']);
+  assert.deepEqual(h.calls[0].markup && h.calls[0].markup.inline_keyboard, KEYBOARD, 'кнопка под файлом');
+});
+
+test('без ссылки у фото и файла разметки нет', async () => {
+  const h = filesHarness();
+  const photo = seed(['100', '200']);
+  await runBroadcast(photo.db, 'T', photo.bcId, 'Акция', h.deps,
+    { buffer: Buffer.from('x'), filename: 'a.jpg', kind: 'photo' }, null);
+  const doc = seed(['100']);
+  await runBroadcast(doc.db, 'T', doc.bcId, 'Акция', h.deps,
+    { buffer: Buffer.from('%PDF'), filename: 'p.pdf', kind: 'document' }, null);
+  assert.deepEqual(h.calls.map((c) => [c.method, c.multipart]),
+    [['sendPhoto', true], ['sendPhoto', false], ['sendDocument', true]]);
+  for (const c of h.calls) assert.equal(c.markup, null, `${c.method}: пустая reply_markup не отправляется`);
+});
+
+// Предпросмотр подписывает кнопку без надписи так же, как её отправит сервер:
+// иначе администратор видит «Открыть», а пациент получает «Подробнее».
+test('предпросмотр подписывает кнопку без надписи так же, как сервер', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../../../public/js/admin/views/telegram-settings.js', import.meta.url), 'utf8');
+  const m = src.match(/const label = String\(linkText\.value \|\| ''\)\.trim\(\) \|\| '([^']*)'/);
+  assert.ok(m, 'надпись кнопки в предпросмотре читается из поля linkText');
+  assert.equal(m[1], normalizeLink('https://novomedics.uz', '').text);
+});

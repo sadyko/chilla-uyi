@@ -112,3 +112,22 @@ test('врачу список кодов не отдаётся', () => {
   assert.throws(() => labDeviceCodes(db, {}, { id: 9, role: 'doctor' }), /Доступ/);
   db.close();
 });
+
+// LAB_ACCESS_V1: роль считается вместе с дополнительными, как у lab_devices_list
+// и у панелей. Медсестра-совместитель с доп. ролью «lab» правит панели — и
+// подсказка «Код прибора» не должна молча оставаться у неё пустой (403,
+// проглоченный экраном настроек).
+test('медсестре с дополнительной ролью лаборанта коды отдаются', () => {
+  const db = seed();
+  ingestMessage(db, { raw: oru('BC-20', [{ code: 'WBC', value: '6.2' }]) });
+  const nurseLab = { id: 11, role: 'nurse', extra_roles: ['lab'] };
+  const out = labDeviceCodes(db, {}, nurseLab);
+  assert.deepEqual(out.codes.map((c) => c.code), ['WBC']);
+  db.close();
+});
+
+test('дополнительная роль не из лаборатории доступа не даёт', () => {
+  const db = seed();
+  assert.throws(() => labDeviceCodes(db, {}, { id: 12, role: 'nurse', extra_roles: ['cashier'] }), /Доступ/);
+  db.close();
+});

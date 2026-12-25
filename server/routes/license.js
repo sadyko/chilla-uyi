@@ -25,6 +25,7 @@ import { isYmd, daysSinceEpoch, ymdFromDays } from '../../public/js/shared/licen
 const UNLOCK_TTL_MS = 30 * 60 * 1000;
 const MIN_PASSWORD = 8;
 const MAX_DAYS = 3660;            // десять лет — дальше это уже не «срок»
+const LAST_UNTIL = ymdFromDays(0xFFFF); // 2179-06-06: срок в коде — uint16 дней от 2000-01-01
 const ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const ATTEMPT_LIMIT = 5;          // неверных паролей подряд с одного адреса
 const MAX_NOTE = 200;
@@ -127,6 +128,9 @@ export function licenseRoutes(db) {
     if (b.valid_until != null && b.valid_until !== '') {
       if (!isYmd(b.valid_until) || b.valid_until < today) {
         return res.status(400).json({ error: { code: 'bad_request', message: 'Дата окончания — не раньше сегодняшней.' } });
+      }
+      if (b.valid_until > LAST_UNTIL) {
+        return res.status(400).json({ error: { code: 'bad_request', message: `Дата окончания — не позже ${LAST_UNTIL.split('-').reverse().join('.')}.` } });
       }
       until = b.valid_until;
     } else {

@@ -33,12 +33,14 @@ test('каждая карта «способ → подпись» знает usd
       if (!/\busd\s*:/.test(m[0])) bad.push(path.relative(ROOT, file) + ': ' + m[0].replace(/\s+/g, ' ').slice(0, 90));
     }
   }
-  assert.ok(seen >= 2, 'проверка нашла карты способов (иначе регулярка устарела): ' + seen);
+  // METHOD_RU_WALLET_V1 (cashier-5) — своя копия кассы (cashier-desk.js) убрана в пользу
+  // общей карты, поэтому карта осталась одна: shared/payment-methods.js.
+  assert.ok(seen >= 1, 'проверка нашла карты способов (иначе регулярка устарела): ' + seen);
   assert.deepEqual(bad, [], 'карты без usd:\n' + bad.join('\n'));
 });
 
 test('печатающие экраны берут общую карту или свою с usd', () => {
-  for (const f of ['admin/views/receipt-print.js', 'admin/views/patient-card.js']) {
+  for (const f of ['admin/views/receipt-print.js', 'admin/views/patient-card.js', 'admin/views/cashier-desk.js']) {
     const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
     assert.match(src, /import \{[^}]*METHOD_RU[^}]*\} from '[./]*\/shared\/payment-methods\.js\?v=wc1'/, f + ' берёт общую карту (тот же адрес, что у кассы)');
   }

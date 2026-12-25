@@ -15,6 +15,7 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, PageHead, toast } from '../ui.js';
+import { tr } from '../i18n.js';
 
 // QUEUE_FILTERS_V1 — фильтры живут в состоянии модуля, а не в DOM: доска сама
 // перезагружается каждые 10 секунд, и фильтр, хранившийся в поле ввода,
@@ -270,8 +271,12 @@ async function checkInReserved(t) {
     if (!vsId) return;
     try {
         const res = await rpc('check_in_reserved', { visit_service_id: vsId });
+        // EASYMED_REVIEW clinical-visits-queue-10 — операция идёт по записи:
+        // сервер отмечает приход, но талона не выдаёт (номер null).
         toast(res && res.materialized
             ? 'Пришёл — номер №' + res.number
+            : res && res.number == null
+            ? tr('Пришёл — операция идёт по записи, номер очереди не нужен.')
             : 'Врач уже прошёл бронь — выдан новый номер №' + (res && res.number), 'ok');
         await load();
     } catch (e) {

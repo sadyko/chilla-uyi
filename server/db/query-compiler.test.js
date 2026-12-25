@@ -31,11 +31,12 @@ test('insert keeps only writable columns and drops extras', () => {
   assert.match(sql, /INSERT INTO "patients"/);
   assert.ok(params.includes('Ann') && params.includes('123'));
   // an extra/unknown key is silently dropped, not thrown, and not present in SQL
-  const dropped = compile({table:'patients',op:'insert',values:{full_name:'Ann',telegram_opt_in:true,id:99}}, asRegistrar);
-  assert.doesNotMatch(dropped.sql, /telegram_opt_in|"id"/);
+  // (telegram_opt_in used to be the example; migration 121 made it a real column)
+  const dropped = compile({table:'patients',op:'insert',values:{full_name:'Ann',shoe_size:42,id:99}}, asRegistrar);
+  assert.doesNotMatch(dropped.sql, /shoe_size|"id"/);
   assert.match(dropped.sql, /"full_name"/);
   // but an all-unknown payload → 400
-  assert.throws(() => compile({table:'patients',op:'insert',values:{telegram_opt_in:true}}, asRegistrar), /no writable columns/);
+  assert.throws(() => compile({table:'patients',op:'insert',values:{shoe_size:42}}, asRegistrar), /no writable columns/);
 });
 
 test('update drops non-writable keys and still requires a filter', () => {

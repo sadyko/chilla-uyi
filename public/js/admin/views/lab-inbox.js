@@ -126,7 +126,9 @@ export async function openLabInbox({ onChange } = {}) {
       } catch (e) { toast(e.message, 'fail'); }
     }
 
-    const needsOrder = r.status === 'unmatched' || r.status === 'rejected';
+    // EASYMED_REVIEW lab-diagnostics-8 — неразобранному ('rejected') привязывать
+    // нечего: результатов в нём нет, сервер такую привязку отклоняет.
+    const needsOrder = r.status === 'unmatched';
 
     return h('div', {
       style: {

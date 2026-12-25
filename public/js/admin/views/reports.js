@@ -28,7 +28,7 @@
 import { supabase } from '../../supabase.js';
 import { h, Icon, Tag, Spark, Bars, Delta, PageHead, Avatar, clear, toast, initials, avColor } from '../ui.js';
 import { getAvailableBranches } from '../branch-context.js';
-import { renderDownloadsPanel } from './reports-export.js?v=vendorxlsx1';
+import { renderDownloadsPanel } from './reports-export.js?v=fin2';
 import { isOutstanding } from '../../shared/invoice-status.js';
 
 const state = {

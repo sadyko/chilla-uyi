@@ -157,9 +157,11 @@ const CONTRACT = [
 // «Договоры», они известны и подставляются; без них — линии, как и раньше.
 // Дата срока — теми же словами, что дата договора; стоимость — цифрами и
 // прописью, как принято в договорах.
+// CONTRACT_PERIOD_YEAR_V1 — пустой срок: год — линия «20__г.», как у пустой даты
+// договора. Вписанный «2026г.» печатался и в договорах 2027 года.
 function periodPiece(ymd, tail) {
   const d = dateParts(ymd);
-  return d ? `${fill(d.d, '8mm')}» ${fill(d.m + ' ' + d.y, '28mm')}г.` : `${blank('8mm')}»${blank('28mm')}${tail}2026г.`;
+  return d ? `${fill(d.d, '8mm')}» ${fill(d.m + ' ' + d.y, '28mm')}г.` : `${blank('8mm')}»${blank('28mm')}${tail}20${blank('6mm')}г.`;
 }
 function amountPiece(amount) {
   if (amount === null || amount === undefined || amount === '') return `${blank('80mm')}сум с учетом НДС.`;

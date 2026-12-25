@@ -91,7 +91,8 @@ export const REGISTRY = {
               'branch_id','primary_doctor_id','payer_id','referral_source_id','notes','photo_url','active',
               'registration_date','created_by','created_at','updated_at',
               'marital_status','emergency_contact_relation','payer_policy_id','insurance_policy_number','insurance_expiry_date',
-                'passport_number','passport_issued_by'],
+                'passport_number','passport_issued_by',
+                'phone_secondary','language','country','region','district','mahalla','patient_category','behavior_note','citizenship','telegram_opt_in'],   // EASYMED_REVIEW clinical-visits-queue-5 (mig 121)
               guard: { allergies: MEDICAL_COLUMN, chronic_conditions: MEDICAL_COLUMN } },   // MEDICAL_READERS_V1
     write:  {
       // CALLCENTER_ROLE_V1 — «Зарегистрировать» on a CRM card creates the patient
@@ -104,14 +105,16 @@ export const REGISTRY = {
                 'branch_id','primary_doctor_id','payer_id','referral_source_id','notes','photo_url','created_by',
                 'active','registration_date',
                 'marital_status','emergency_contact_relation','payer_policy_id','insurance_policy_number','insurance_expiry_date',
-                'passport_number','passport_issued_by'] },
+                'passport_number','passport_issued_by',
+                'phone_secondary','language','country','region','district','mahalla','patient_category','behavior_note','citizenship','telegram_opt_in'] },   // EASYMED_REVIEW clinical-visits-queue-5 (mig 121)
       update: { roles: ['admin','registrar'], columns: ['mrn','full_name','first_name','last_name','middle_name',
                 'date_of_birth','gender','blood_type','phone','email','national_id','address','nationality',
                 'occupation','emergency_contact_name','emergency_contact_phone','allergies','chronic_conditions',
                 'branch_id','primary_doctor_id','payer_id','referral_source_id','notes','photo_url','created_by',
                 'active','registration_date',
                 'marital_status','emergency_contact_relation','payer_policy_id','insurance_policy_number','insurance_expiry_date',
-                'passport_number','passport_issued_by'] },
+                'passport_number','passport_issued_by',
+                'phone_secondary','language','country','region','district','mahalla','patient_category','behavior_note','citizenship','telegram_opt_in'] },   // EASYMED_REVIEW clinical-visits-queue-5 (mig 121)
       // Settings → Пациенты exposes per-row + bulk delete (admin only). A
       // patient with clinical history is still protected by FK constraints —
       // the delete errors cleanly and the row survives.
@@ -127,8 +130,12 @@ export const REGISTRY = {
     // PATIENT_DUP_NAMES_V1 — first_name/last_name: проверка дублей при регистрации
     // ищет по началу фамилии и имени. Колонки и так читаются всеми сотрудниками.
     filters: ['id','mrn','phone','phone_local','national_id','full_name','first_name','last_name','email','gender','date_of_birth','branch_id','primary_doctor_id','payer_id','payer_policy_id','active','created_at','registration_date'],
+    // EASYMED_REVIEW clinical-visits-queue-5 — created_by: «кто зарегистрировал» в окне визита
+    // (visit-modal.js loadPatientMeta: `creator:created_by(full_name)`); без этой связи запрос
+    // падал, и окно не показывало ни регистратора, ни предупреждение о поведении.
     embed:   { branches: { table:'branches', fk:'branch_id', columns:['id','name'] },
-               payers:   { table:'payers',   fk:'payer_id',  columns:['id','name'] } },
+               payers:   { table:'payers',   fk:'payer_id',  columns:['id','name'] },
+               created_by: { table:'users', fk:'created_by', columns:['id','full_name'] } },
   },
   visits: {
     read:  { roles: ALL_STAFF, columns: ['id','patient_id','doctor_id','branch_id','visit_date',
@@ -174,13 +181,19 @@ export const REGISTRY = {
              update: { roles: ['admin','registrar','doctor','lab','nurse'], columns: ['status','doctor_id','consultation_type_id','notes',
              'sample_collected_at','verified_by','verified_at'] },   // LAB_HANDLING_V1 (lab) + PROCEDURES_V1 (nurse отмечает выполнение)
              delete: { roles: ['admin','registrar'] } },
-    filters: ['id','visit_id','service_id','status','invoice_item_id','doctor_id','created_at','notes'],   // notes filter: WS_DERIVED_DOCS_V1 (.not('notes','is',null))
+    filters: ['id','visit_id','service_id','status','invoice_item_id','doctor_id','created_at','notes',   // notes filter: WS_DERIVED_DOCS_V1 (.not('notes','is',null))
+              // EASYMED_REVIEW doctor-workspace-3 — dispensed product lines: the workspace «Назначения»,
+              // «Процедуры» (.not('clinic_item_id','is',null)) and «Мои приёмы» (.is(..., null)). The
+              // column was already readable; without the filter each of those lists answered 400.
+              'clinic_item_id'],
     // DOCTOR_WORKSPACE_V1 — the My-services queue joins the whole clinical
     // context off one row: services (+nested type/department), the booked
     // consultation type, the provider (doctor_id -> users, easymed aliases it
     // `users:doctor_id(...)`), the visit (+nested patient), and the dispensed
     // product (easymed calls that relation clinic_items; the table is products).
-    embed:   { services: { table:'services', fk:'service_id', columns:['id','name','price','is_lab','result_unit','ref_low','ref_high','ref_text','specimen','type','duration_minutes','tax_rate','type_id','category_id','tube_color','department_id'] },   // department_id: PROCEDURES_V1
+    // code: EASYMED_REVIEW doctor-workspace-8 — карта приёмов в рабочем месте врача
+    // (service-workspace.js loadPatientEmr) показывает код услуги; services.code читают все сотрудники.
+    embed:   { services: { table:'services', fk:'service_id', columns:['id','name','price','is_lab','result_unit','ref_low','ref_high','ref_text','specimen','type','duration_minutes','tax_rate','type_id','category_id','tube_color','department_id','code'] },   // department_id: PROCEDURES_V1
                products: { table:'products', fk:'clinic_item_id', columns:['id','name','unit'] },
                clinic_items: { table:'products', fk:'clinic_item_id', columns:['id','name','unit'] },
                consultation_types: { table:'consultation_types', fk:'consultation_type_id', columns:['id','name','name_ru','name_uz','price'] },
@@ -189,6 +202,10 @@ export const REGISTRY = {
                // врачам, у медсестры и лаборанта она пустая.
                doctor_id: { table:'users', fk:'doctor_id', columns:['id','full_name','specialty','role'] },
                verified_by: { table:'users', fk:'verified_by', columns:['id','full_name'] },   // performer:verified_by(...) в процедурах
+               // EASYMED_REVIEW clinical-visits-queue-9 — «кто добавил услугу» в карточке визита
+               // (visit-modal.js loadServices: `creator:created_by(full_name)`). Без связи запрос
+               // падал 403 «unknown embed», и список услуг визита был пуст — выставлять счёт было не из чего.
+               created_by: { table:'users', fk:'created_by', columns:['id','full_name'] },
                visits: { table:'visits', fk:'visit_id', columns:['id','visit_date','patient_id','status','doctor_id'] } },
   },
   // LIS_INGEST_V1 — приём результатов с анализаторов.
@@ -320,7 +337,9 @@ export const REGISTRY = {
     read:  { roles: ALL_STAFF, columns: ['id','product_id','kind','qty','unit_cost','reference_type','reference_id','note','created_by','created_at','supplier_id','batch_no','expiry_date'] },   // RECEIVE_EASYMED_V1 (mig 037)
     write: { insert: { roles: [] }, update: { roles: [] }, delete: { roles: [] } },
     filters: ['id','product_id','kind'],
-    embed:   { products: { table:'products', fk:'product_id', columns:['id','name','unit','base_unit'] } },
+    // EASYMED_REVIEW inventory-procurement-10 — users: «Кто» в Журнале движений.
+    embed:   { products: { table:'products', fk:'product_id', columns:['id','name','unit','base_unit'] },
+               users:    { table:'users',    fk:'created_by', columns:['id','full_name'] } },
   },
   // COMPANY_REQUISITES_V1 (mig 113) — legal_name … director_genitive: реквизиты
   // компании для договора с пациентом. Читают их только сотрудники после входа;
@@ -395,10 +414,14 @@ export const REGISTRY = {
   },
 
   admissions: {
+    // EASYMED_REVIEW clinical-inpatient-11 — жалоба и диагноз поступления —
+    // медицинские данные (MEDICAL_READERS_V1). Строку поступления (койка,
+    // палата, статус) читают все, как раньше: табло, CRM и семья пациента.
     read:  { roles: ALL_STAFF, columns: ['id','admission_no','patient_id','bed_id','ward_id','doctor_id','pathway',
              'chief_complaint','admission_diagnosis','admitted_at','discharged_at','status',
              'accommodation_discount_percent','charge_amount','invoice_id','created_by','created_at',
-             'whole_ward','payer_id'] },   // WHOLE_WARD_V1; payer_id: ADMISSION_PAYER_V1 (коверер)
+             'whole_ward','payer_id'],   // WHOLE_WARD_V1; payer_id: ADMISSION_PAYER_V1 (коверер)
+             guard: { chief_complaint: MEDICAL_COLUMN, admission_diagnosis: MEDICAL_COLUMN } },
     write: { insert: { roles: [] }, update: { roles: [] }, delete: { roles: [] } },  // admissions are created/updated ONLY via inpatient RPCs (server-computed money)
     filters: ['id','patient_id','bed_id','ward_id','status','doctor_id'],
     embed: {
@@ -454,12 +477,19 @@ export const REGISTRY = {
   recommended_services: {
     read:  { roles: ALL_STAFF, columns: ['id','patient_id','service_id','service_name','recommended_by',
              'recommended_by_name','source_visit_id','notes','status','closed_at','created_at'] },
+    // EASYMED_REVIEW crm-marketing-medreps-4 — без 'status' при создании: направление
+    // всегда начинается «ожидает» (DEFAULT 'pending'); «выполнено» ставит регистратура,
+    // добавляя услугу в визит (update). Единственная запись, sendReferral, и так шлёт 'pending'.
     write: { insert: { roles: ['admin','registrar','doctor','nurse'], columns: ['patient_id','service_id','service_name',
-               'recommended_by','recommended_by_name','source_visit_id','notes','status'] },
+               'recommended_by','recommended_by_name','source_visit_id','notes'] },
              update: { roles: ['admin','registrar','doctor','nurse'], columns: ['status','closed_at','notes'] },
              delete: { roles: ['admin'] } },
     filters: ['id','patient_id','service_id','recommended_by','status','created_at'],
-    embed:   { services: { table:'services', fk:'service_id', columns:['id','name','price','duration_minutes'] },
+    // EASYMED_REVIEW doctor-workspace-6 — tax_rate/type_id/category_id: «Дашборд» врача считает
+    // вознаграждение за направления по ставке группы и налогу услуги (consultation.js
+    // loadDashboardData). Без них запрос отвечал 400, и направлений у врача было всегда ноль.
+    // Колонки services и так читают все сотрудники — связь ничего не открывает.
+    embed:   { services: { table:'services', fk:'service_id', columns:['id','name','price','duration_minutes','tax_rate','type_id','category_id'] },
                patients: { table:'patients', fk:'patient_id', columns:['id','full_name','first_name','last_name','mrn'] },
                recommended_by: { table:'users', fk:'recommended_by', columns:['id','full_name','specialty'] } },
   },
@@ -476,8 +506,10 @@ export const REGISTRY = {
     embed:   {},
   },
   // Vitals strip (latest reading per patient). service-workspace.js.
+  // EASYMED_REVIEW clinical-inpatient-11 — показатели (и лист наблюдения
+  // ребёнка) — медицинские данные: MEDICAL_READERS_V1.
   patient_vitals: {
-    read:  { roles: ALL_STAFF, columns: ['id','patient_id','visit_id','bp_sys','bp_dia','pulse_bpm','temp_c',
+    read:  { roles: MEDICAL_READERS, columns: ['id','patient_id','visit_id','bp_sys','bp_dia','pulse_bpm','temp_c',
              'spo2','resp_rate','height_cm','weight_kg','notes','recorded_by','recorded_at','created_at'] },
     write: { insert: { roles: ['admin','registrar','doctor','nurse'], columns: ['patient_id','visit_id','bp_sys','bp_dia',
                'pulse_bpm','temp_c','spo2','resp_rate','height_cm','weight_kg','notes','recorded_by'] },
@@ -508,16 +540,17 @@ export const REGISTRY = {
     filters: ['id','patient_id','guardian_patient_id'],
     embed:   {},
   },
-  // Prepaid balance ledger. cashier.js, deposit-modal.js, cashback.js, invoice-actions.js, service-picker-modal.js.
+  // Prepaid balance ledger. Read by the patient card, the cashier and the booking wizard.
+  // DEPOSIT_RPC_ONLY_V1 — written ONLY by the deposit and payment RPCs (create/accept/
+  // cancel/refund_deposit, cash_deposit, record_payment «Кошелёк», refund_payment), in SQL
+  // and in one transaction with the DEP invoice / payment. A row here is spendable money:
+  // a browser insert, a status flip or a delete of a 'spent' row would change the wallet
+  // with no invoice, payment or shift behind it.
   patient_deposits: {
     read:  { roles: ALL_STAFF, columns: ['id','deposit_number','patient_id','branch_id','amount','method','status',
              'notes','refund_amount','created_by','created_by_name','received_by','received_by_name','received_at',
              'closed_at','created_at'] },
-    write: { insert: { roles: ['admin','registrar','cashier'], columns: ['deposit_number','patient_id','branch_id','amount',
-               'method','status','notes','refund_amount','created_by','created_by_name','received_by','received_by_name','received_at'] },
-             update: { roles: ['admin','cashier'], columns: ['status','notes','refund_amount','received_by','received_by_name',
-               'received_at','closed_at'] },
-             delete: { roles: ['admin','cashier'] } },   // spend/pay rollback deletes its own ledger row
+    write: { insert: { roles: [] }, update: { roles: [] }, delete: { roles: [] } },
     filters: ['id','patient_id','status','notes','created_at'],
     embed:   { patients: { table:'patients', fk:'patient_id', columns:['id','full_name','first_name','last_name','mrn','phone'] } },
   },
@@ -607,8 +640,9 @@ export const REGISTRY = {
   },
   // Doctor's inpatient orders on a stay. beds.js, admission-modal.js.
   // Cancelled via active=0 (not deleted).
+  // EASYMED_REVIEW clinical-inpatient-11 — назначения: MEDICAL_READERS_V1.
   admission_prescriptions: {
-    read:  { roles: ALL_STAFF, columns: ['id','admission_id','patient_id','name','dose','freq','dur','nurse_notes',
+    read:  { roles: MEDICAL_READERS, columns: ['id','admission_id','patient_id','name','dose','freq','dur','nurse_notes',
              'prescribed_by','prescribed_by_name','active','created_at'] },
     write: { insert: { roles: ['admin','registrar','doctor','nurse'], columns: ['admission_id','patient_id','name','dose',
                'freq','dur','nurse_notes','prescribed_by','prescribed_by_name','active'] },
@@ -618,8 +652,12 @@ export const REGISTRY = {
     embed:   {},
   },
   // Nurse execution journal. beds.js, admission-modal.js, pharmacy.js. Append-only.
+  // EASYMED_REVIEW clinical-inpatient-11 — журнал введения: MEDICAL_READERS_V1.
+  // «Аптека» (pharmacy.js) пока за заглушкой «Скоро»: под ней открыта вкладка
+  // остатков, а «Выдачи» (единственное чтение этой таблицы) за заглушкой не
+  // открыть. Живого читателя вне медицинских ролей у таблицы нет.
   med_administrations: {
-    read:  { roles: ALL_STAFF, columns: ['id','admission_id','patient_id','med_name','dose','instructions',
+    read:  { roles: MEDICAL_READERS, columns: ['id','admission_id','patient_id','med_name','dose','instructions',
              'administered_by','administered_by_name','administered_at','created_at'] },
     write: { insert: { roles: ['admin','registrar','doctor','nurse'], columns: ['admission_id','patient_id','med_name',
                'dose','instructions','administered_by','administered_by_name','administered_at'] },

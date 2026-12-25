@@ -6,7 +6,10 @@
 // Storage URL (uploaded files). Read-only archive — editing happens in the workspace.
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, fmtDate } from '../ui.js';
-import { printableSheet, loadDocSettings } from './doc-settings.js?v=sep04cut';   // ONE shared instance — ?v=db9
+import { printableSheet, loadDocSettings } from './doc-settings.js?v=fin2';   // ONE shared instance — ?v=db9
+// EASYMED_REVIEW clinical-documents-funds-2 — корзина та же, куда карта пациента кладёт
+// файлы (patients/<id>/docs/); 'patient-docs' маршрут /api/storage не знает (400).
+import { BRANCH_BUCKET } from '../storage.js?v=aurora20b';   // same URL as patient-card.js
 
 const _DOC_TEMPLATE = { protocol: 'conclusion', conclusion: 'conclusion', diag: 'diag', lab: 'lab' };
 const _KINDS = [
@@ -30,7 +33,7 @@ function _docKind(d) {
 
 async function openDoc(d) {
     if (d.file_path) {
-        try { const { data } = await supabase.storage.from('patient-docs').createSignedUrl(d.file_path, 3600); if (data && data.signedUrl) { window.open(data.signedUrl, '_blank', 'noopener'); return; } } catch (e) {}
+        try { const { data } = await supabase.storage.from(BRANCH_BUCKET).createSignedUrl(d.file_path, 3600); if (data && data.signedUrl) { window.open(data.signedUrl, '_blank', 'noopener'); return; } } catch (e) {}
     }
     if (d.body) {
         const type = _DOC_TEMPLATE[d.doc_type] || 'conclusion';

@@ -31,7 +31,7 @@ test('справка ребёнка: заголовок, номер, дата и
   assert.ok(t.includes('Maʼlumotnoma №: 12'));
   assert.ok(t.includes('Chaqaloq haqidagi maʼlumotlar'));
   assert.ok(t.includes('F.I.Sh.: Aliyev Chaqaloq'));
-  assert.ok(t.includes("Tug'ilgan sana: 01.11.2026"));   // эта подпись в словаре была и раньше, с прямым апострофом
+  assert.ok(t.includes('Tugʻilgan sana: 01.11.2026'));   // EASYMED_REVIEW client-i18n-6 — в словаре теперь ʻ, а не прямой апостроф
   assert.ok(t.includes('Onasining F.I.Sh.: Aliyeva Madina'));
   assert.ok(t.includes('Qabul qilingan sana va vaqt: 06.11.2026 10:00'));
   assert.ok(t.includes('Uyga kuzatilayotgan sana va vaqt: 09.11.2026 11:30'));

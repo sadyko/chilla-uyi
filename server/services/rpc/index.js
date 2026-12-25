@@ -12,12 +12,14 @@ import { labDeviceCodes } from './lab-device-codes.js';   // LIS_DEVICE_CODES_V1
 import { labDevicesList, labDeviceMapList, labDeviceMapSave, labDeviceMapDelete } from './lab-devices.js';   // LIS_DEVICES_V1
 import { openCashShift, closeCashShift, cashShiftSummary, cashMove, shiftReport, cashierInvoices, voidInvoice, deleteInvoice } from './cashier.js';
 import { admitPatient, dischargePatient, setBedStatus, requestAdmission, transferAdmission, setAdmissionDiscount, cancelAdmissionRequest } from './inpatient.js';
-import { ensureVisit } from './visits.js';
+import { ensureVisit, moveBooking } from './visits.js';
+import { patientBaseAggregates } from './patient-base.js';   // EASYMED_REVIEW clinical-visits-queue-3 — итоги «Базы пациентов»
+import { mergePatients } from './patient-merge.js';   // EASYMED_REVIEW client-shell-1 — «Дубликаты → Объединить»
 import { issueQueueNumbers, queueBoard } from './queue.js';
 import { reservedNumbers, reserveQueueNumber, checkInReserved } from './queue-reservation.js';   // QUEUE_RESERVATION_V1
 import { fundCaseCreate, fundCaseAttach, fundCaseReuseDoc, fundCaseRemoveDoc, fundCaseSetStage, fundCaseSetFund, fundCaseBoard, fundCaseGet } from './fund-cases.js';   // FUND_CASES_V1
 import { createDeposit, acceptDeposit, cancelDeposit, refundDeposit, listDeposits, depositBalance,
-  cashDeposit, cashDepositAttach, cashDepositsUnassigned } from './deposits.js';   // DEPOSIT_V1, CASH_DEPOSIT_V1
+  cashDeposit, cashDepositAttach, cashDepositsUnassigned, cashDepositCancel } from './deposits.js';   // DEPOSIT_V1, CASH_DEPOSIT_V1
 import { documentsFeed } from './documents.js';   // DOCS_FEED_V1
 import { getClinicBySlug } from './clinic.js';
 import { callcenterReport } from './callcenter.js';
@@ -100,6 +102,14 @@ export const RPC = {
   // their date's visit. Find-or-create lives server-side so visit counts are
   // computed, never hand-managed.
   ensure_visit:              (db, args, user) => ensureVisit(db, args, user),
+  // EASYMED_REVIEW clinical-visits-queue-6 — «Календарь записи»: перенос записи (время, день, врач).
+  move_booking:              (db, args, user) => moveBooking(db, args, user),
+  // EASYMED_REVIEW clinical-visits-queue-3 — «База пациентов»: визиты, последний визит,
+  // регистратор, плательщик и баланс (депозит минус свой долг) одной выборкой на страницу.
+  patient_base_aggregates:   (db, args, user) => patientBaseAggregates(db, args, user),
+  // EASYMED_REVIEW client-shell-1 — «Пациенты → Дубликаты → Объединить»: все ссылки на
+  // дубликат переходят к основной карте и дубликат удаляется — одной транзакцией. Только admin.
+  merge_patients:            (db, args, user) => mergePatients(db, args, user),
   // QUEUE_TICKET_V1 — easymed's queue-number allocator (Postgres mig 122):
   // per-doctor for consultations, one shared number for a patient's labs,
   // doctor-or-room for procedures, per-apparatus for imaging. Idempotent.
@@ -116,6 +126,8 @@ export const RPC = {
   cash_deposit:              (db, args, user) => cashDeposit(db, args, user),
   cash_deposit_attach:       (db, args, user) => cashDepositAttach(db, args, user),
   cash_deposits_unassigned:  (db, args, user) => cashDepositsUnassigned(db, args, user),
+  // EASYMED_REVIEW final-fix F1 — отменить депозит без пациента (ошиблись в сумме, отдали назад).
+  cash_deposit_cancel:       (db, args, user) => cashDepositCancel(db, args, user),
   // QUEUE_BOARD_V1 — читающая сторона тех же номеров: доска «кто у кого
   // стоит» по назначениям за день. Доступ по выданному разделу 'queue'
   // (canViewSection), а не по списку ролей: раздел раздаётся в «Настройки →

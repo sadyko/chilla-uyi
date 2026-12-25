@@ -535,6 +535,26 @@ returning from 1.2.0, reconcile the shifts 1.2.0 closed in
 «Сверка смен» or «Остатки денег» is opened, 1.3.0 puts the money left for
 change back at the start of the next shift.
 
+1.3.0 can also pay an оклад in dollars («Валюта оклада» $). 1.2.0 does not
+know dollar оклады: it shows a dollar оклад as сум. An employee on $500 has
+«Оклад (сум)» 500 on the «Сотрудники» card, and a doctor's «Дашборд» says
+«500 UZS / month». An оклад saved in 1.2.0 still stays in dollars: if someone
+there "corrects" that 500 to 6 300 000, 1.3.0 later owes the employee
+$6 300 000. So while the clinic works in 1.2.0, do not change оклады. After
+returning to 1.3.x, open «Финансы → Зарплата → Условия» and check the «Оклад»
+and «Валюта оклада» of each employee before «Подтвердить месяц». Correct a
+wrong оклад there, then press «Заполнить» again.
+
+**Back from 1.3.1 to 1.3.0.** 1.3.1 can cancel a deposit taken without a
+patient («Отменить» in «Депозиты без пациента», migration 122). 1.3.0 does not
+know about the cancel: in 1.3.0 a deposit cancelled in 1.3.1 is listed again
+under «Депозиты без пациента», and it can be attached to a patient. That would
+put money on the patient's balance that the clinic no longer holds, and the
+patient could then spend it or have it refunded. Before going back with
+`recover.cmd`, write down the deposits cancelled in 1.3.1. While the clinic
+works in 1.3.0, do not attach them. After returning to 1.3.1 they are cancelled
+again by themselves, unless someone attached one in 1.3.0.
+
 So every migration must leave the database usable by the previous version:
 
 - **Add, do not change.** Add tables and columns. A new column must allow NULL

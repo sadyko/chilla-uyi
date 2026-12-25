@@ -28,14 +28,14 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Avatar, initials, avColor } from '../ui.js';
-import { loadPatientsPaged, savePatient, loadPatientById, insertRow, currentUser } from '../data.js';
+import { loadPatientsPaged, savePatient, loadPatientById, insertRow, currentUser } from '../data.js?v=fin2';
 import { logPatientActivity } from './activity-log.js';   // BOOK_WIZARD_V1
 import { gw } from '../gateway.js';
 import { clinicFlags } from '../clinic-flags.js';   // CUSTOM_CLINIC_V1
 import { loadClinicHours, clinicRangeForDay } from '../clinic-hours.js?v=ch1';   // WORKING_HOURS_CLINIC_BOUND_V1
-import { printableSheet } from './doc-settings.js?v=sep04cut';   // insurance/B2B: print statistics act
+import { printableSheet } from './doc-settings.js?v=fin2';   // insurance/B2B: print statistics act
 import { tr } from '../i18n.js';   // WIZ_TEMPLATES_V1 — toasts/prompts in all 3 languages
-import { phoneInput } from '../phone-input.js?v=ph1';
+import { phoneInput } from '../phone-input.js?v=fin2';
 import { resolveTypeId } from './service-group.js?v=aug17e';   // SERVICE_GROUPS_V1 — group filtering must survive a NULL type_id
 // EMP_SCHED_MODE_V1 — «живая очередь» определяется одним правилом на весь
 // проект: здесь оно было выписано дважды вручную.
@@ -2049,7 +2049,14 @@ export function openServicePickerModal({
                 box.appendChild(appliedBox);
                 paintRailApplied();
                 const balAvail = Number(wiz.depositBalance || 0);
-                if (balAvail > 0) {
+                if (balAvail > 0 && !wizCanSpendBalance()) {
+                    // CALC_BILL_RPC_V1 — регистратура видит баланс, но списать его не может:
+                    // оплату (в том числе «Кошельком») принимают касса и админ.
+                    box.appendChild(h('div', { style: { fontSize: '12px', marginTop: '8px' } },
+                        'Баланс: ', h('b', { class: 'num' }, formatMoney(balAvail))));
+                    box.appendChild(h('div', { class: 'muted', style: { fontSize: '11.5px' } },
+                        'спишет касса при оплате («Кошелёк»)'));
+                } else if (balAvail > 0) {
                     const balBtn = h('button', { class: 'btn btn-sm ' + (pm.useBal ? 'btn-primary' : 'btn-outline'), type: 'button',
                         onclick: () => { pm.useBal = !pm.useBal;
                             balBtn.className = 'btn btn-sm ' + (pm.useBal ? 'btn-primary' : 'btn-outline');
@@ -2126,6 +2133,14 @@ export function openServicePickerModal({
     function wizDiscounted(n) {
         return Math.round(Number(n || 0) * (1 - wizDiscountPct() / 100));
     }
+    // CALC_BILL_RPC_V1 — record_payment принимают только эти роли (billing.js PAYMENT_ROLES).
+    const PAYMENT_ROLES = ['admin', 'cashier'];
+    function wizCanSpendBalance() {
+        const u = currentUser();
+        if (!u) return false;
+        const extra = Array.isArray(u.extra_roles) ? u.extra_roles : [];
+        return [u.role, ...extra].some(r => PAYMENT_ROLES.includes(r));
+    }
     function wizTotals() {
         const full = calcCartTotal();
         const isPatient = wiz.payment.mode === 'patient';
@@ -2133,16 +2148,17 @@ export function openServicePickerModal({
         // CATALOG_WIZARD_V3 — application order: loyalty % -> promo -> gift/cert cards -> balance.
         const promoOff = isPatient ? wizPromoOff(afterDisc) : 0;
         const payable = Math.max(0, afterDisc - promoOff);
-        const cards = isPatient ? Math.min(wizCardsAvail(), payable) : 0;
-        const bal = (isPatient && wiz.payment.useBal) ? Math.min(Number(wiz.depositBalance || 0), payable - cards) : 0;
+        // CALC_BILL_RPC_V1 — карты/сертификаты при записи не списываются (их платёж
+        // писался в payments из браузера), поэтому в смете их не вычитаем; баланс
+        // вычитаем только тому, кто может принять оплату «Кошельком».
+        const cards = 0;
+        const bal = (isPatient && wiz.payment.useBal && wizCanSpendBalance()) ? Math.min(Number(wiz.depositBalance || 0), payable - cards) : 0;
         return { full, afterDisc, promoOff, payable, cards, bal, due: payable - cards - bal };
     }
 
     // CATALOG_WIZARD_V3 — promo / gift-card / certificate redemption.
     const KIND_RU3 = { promo_code: 'Промокод', gift_card: 'Карта', certificate: 'Сертификат' };
     function wizPromo() { return (wiz.applied || []).find(x => x.kind === 'promo_code') || null; }
-    function wizCards() { return (wiz.applied || []).filter(x => x.kind !== 'promo_code'); }
-    function wizCardsAvail() { return wizCards().reduce((s, c) => s + Math.max(0, Number(c.remaining ?? c.amount ?? 0)), 0); }
     function wizPromoOff(base) {
         const pr = wizPromo(); if (!pr) return 0;
         if (pr.discount_type === 'amount') return Math.min(base, Math.round(Number(pr.amount || 0)));
@@ -2495,7 +2511,10 @@ export function openServicePickerModal({
                 payer_id:            isPatient ? null : (pm.payerId || null),
                 payer_policy_id:     isPatient ? null : (pm.policyId || null),
                 discount_percentage: isPatient ? wizDiscountPct() : 0,
-                notes:               null,
+                // CALC_BILL_RPC_V1 — notes не шлём: visits.notes NOT NULL DEFAULT '',
+                // и null валил вставку визита (400) — запись не создавалась вовсе.
+                // room/coverage/payer/discount колонок в visits нет, /api/db их
+                // отбрасывает: скидка живёт в счёте (discount_amount), плательщик — в акте.
             };
             const _explicit = !!(head.startISO || scheduledISO);
             const _overlap = (er) => !!er && (er.code === '23P01' || /overlap|exclu|conflict|no_overlap/i.test(er.message || ''));
@@ -2556,7 +2575,9 @@ export function openServicePickerModal({
                 // CATALOG_WIZARD_V4 — revalidate applied codes against FRESH rows + the
                 // final subtotal (cart/loyalty may have changed since apply); atomically
                 // CLAIM the promo before pricing so concurrent sessions can't over-redeem.
-                let promoRow = null; const validCards = [];
+                // CALC_BILL_RPC_V1 — карты/сертификаты здесь не списываются: их платёж
+                // писался в payments из браузера, а эта таблица только для RPC.
+                let promoRow = null;
                 if (wiz.applied.length) {
                     const today = new Date().toISOString().slice(0, 10);
                     let fresh = [];
@@ -2570,7 +2591,6 @@ export function openServicePickerModal({
                         if (r.patient_id && r.patient_id !== p.id) { toast(`Код ${ap.code} привязан к другому пациенту — не применён.`, 'fail'); continue; }
                         if (Number(r.min_purchase || 0) > subtotal) { toast(`Код ${ap.code} требует счёт от ${formatMoney(r.min_purchase)} — не применён.`, 'fail'); continue; }
                         if (r.kind === 'promo_code') { if (!promoRow) promoRow = r; }
-                        else if (Number(r.remaining ?? r.amount ?? 0) > 0) validCards.push(r);
                     }
                 }
                 let promoOff = 0;
@@ -2583,116 +2603,49 @@ export function openServicePickerModal({
                     if (!claimed) { toast(`Промокод ${promoRow.code} исчерпан — не применён.`, 'fail'); promoOff = 0; promoRow = null; }
                 }
                 const payable = Math.max(0, subtotal - promoOff);
-                const { data: inv, error: invErr } = await supabase.from('invoices').insert({
-                    visit_id: visit.id, patient_id: p.id, branch_id: visit.branch_id || null, coverage_type: 'patient',   // REVENUE_BRANCH_NULL_FIX
-                    subtotal, total_amount: payable, paid_amount: 0, status: 'unpaid',
-                    created_by: currentUser()?.id || null,
-                }).select().single();
-                if (invErr) {
-                    console.warn('[wizard] invoice:', invErr.message); note = ' (счёт не создан: ' + invErr.message + ')';
+                // CALC_BILL_RPC_V1 — счёт выставляет сервер, как в мастере визита
+                // (visit-wizard.js): create_invoice_for_visit нумерует счёт, берёт цены
+                // из каталога, пишет позиции и привязывает к ним строки визита — одной
+                // транзакцией. Через /api/db счёт не пишется (invoices только для RPC:
+                // 403), и запись оставалась без счёта с «(счёт не создан: not allowed)»
+                // в тосте. Скидка лояльности и промокод уходят ОДНОЙ суммой
+                // discount_amount — сервер зажмёт её в [0, subtotal].
+                const listTotal = patientRows.reduce((s, r) => s + Number(r.unitPrice || 0), 0);
+                const { data: billed, error: invErr } = await supabase.rpc('create_invoice_for_visit', {
+                    visit_id: visit.id,
+                    visit_service_ids: patientRows.map(r => r.vs.id),
+                    discount_amount: Math.max(0, Math.round(listTotal - payable)),
+                });
+                const inv = billed && billed.invoice;
+                if (invErr || !inv) {
+                    const why = (invErr && invErr.message) || tr('нет ответа');
+                    console.warn('[wizard] invoice:', why); note = ' (счёт не создан: ' + why + ')';
                     if (promoRow) { try { await supabase.rpc('release_promo_use', { p_id: promoRow.id }); } catch (_) {} }
                 }
                 else {
-                    let _billLinkFail = 0;   // ROUTING_BILL_LINK_FIX_V1 — surface a failed invoice-item link
-                    for (const r of patientRows) {
-                        const price = wizDiscounted(r.unitPrice);
-                        const { data: item, error: itErr } = await supabase.from('invoice_items').insert({
-                            invoice_id:  inv.id,
-                            service_id:  r.a.service.__consult ? null : r.a.service.id,
-                            description: (r.a.service.name || 'Услуга') + (wizDiscountPct() ? ` (скидка ${wizDiscountPct()}%)` : ''),
-                            quantity:    1,
-                            unit_price:  price,
-                            total:       price,
-                        }).select().single();
-                        if (itErr) { console.warn('[wizard] invoice_items:', itErr.message); _billLinkFail++; continue; }
-                        if (r.vs && r.vs.id) {
-                            const { error: _linkErr } = await supabase.from('visit_services').update({ invoice_item_id: item.id }).eq('id', r.vs.id);
-                            if (_linkErr) { console.warn('[wizard] invoice_item link:', _linkErr.message); _billLinkFail++; }
-                        }
-                    }
-                    if (_billLinkFail) toast('Внимание: ' + _billLinkFail + ' услуг(и) не привязались к счёту — проверьте счёт в кассе перед оплатой.', 'fail');
                     note = inv.invoice_number ? `, счёт №${inv.invoice_number}` : ', счёт выставлен';
-                    // CATALOG_WIZARD_V4 — promo marker (cancel-restore), then non-cash
-                    // payments via ATOMIC claims (gift cards -> balance), relative undo,
-                    // ONE final invoice update; payable===0 (full promo) is paid+released.
-                    if (promoRow) {
-                        note += ` · промокод −${formatMoney(promoOff)}`;
-                        await supabase.from('payments').insert({ invoice_id: inv.id, amount: 0, method: 'other', notes: 'promo:' + promoRow.id });
-                    }
-                    let paidSoFar = 0;
-                    const undo = [];
-                    if (payable > 0) for (const card of validCards) {
-                        const avail = Math.max(0, Number(card.remaining ?? card.amount ?? 0));
-                        const alloc = Math.min(avail, payable - paidSoFar);
-                        if (alloc <= 0) continue;
-                        let newRem = null;
-                        try { const cr = await supabase.rpc('claim_patient_discount', { p_id: card.id, p_alloc: alloc }); newRem = cr.error ? null : cr.data; } catch (_) { newRem = null; }
-                        if (newRem == null) { toast(`Карта ${card.code} не списана — баланс карты изменился.`, 'fail'); continue; }
-                        const { data: gp, error: gErr } = await supabase.from('payments').insert({
-                            invoice_id: inv.id, amount: alloc, method: 'gift_card',
-                            cashier_id: currentUser()?.id || null, notes: 'gift:' + card.id,
-                        }).select().single();
-                        if (gErr) {
-                            try { await supabase.rpc('restore_patient_discount', { p_id: card.id, p_amount: alloc }); } catch (_) {}
-                            toast(`Карта ${card.code} не списана: ` + gErr.message, 'fail');
-                            continue;
-                        }
-                        undo.push(async () => {
-                            await supabase.from('payments').delete().eq('id', gp.id);
-                            try { await supabase.rpc('restore_patient_discount', { p_id: card.id, p_amount: alloc }); } catch (_) {}
-                        });
-                        paidSoFar += alloc;
-                        note += ` · ${KIND_RU3[card.kind] || 'карта'} −${formatMoney(alloc)}`;
-                    }
-                    let balToSpend = 0;
-                    if (payable > 0 && wiz.payment.useBal && paidSoFar < payable) {
-                        const freshBal = await loadWizDeposit(p.id);
-                        balToSpend = Math.max(0, Math.min(freshBal, payable - paidSoFar));
-                    }
-                    if (balToSpend > 0) {
-                        const { data: spentRow, error: dErr } = await supabase.from('patient_deposits').insert({
-                            patient_id: p.id, amount: balToSpend, method: 'other', status: 'spent',
-                            notes: 'spend:' + inv.id,
-                            created_by: currentUser()?.id || null,
-                            created_by_name: currentUser()?.full_name || null,
-                        }).select().single();
-                        if (dErr) { toast('Баланс НЕ списан: ' + dErr.message, 'fail'); balToSpend = 0; }
-                        else {
-                            const { data: payRow, error: pyErr } = await supabase.from('payments').insert({
-                                invoice_id: inv.id, amount: balToSpend, method: 'deposit',
-                                cashier_id: currentUser()?.id || null,
-                            }).select().single();
-                            if (pyErr) {
-                                await supabase.from('patient_deposits').delete().eq('id', spentRow.id);
-                                toast('Баланс НЕ списан: ' + pyErr.message, 'fail');
-                                balToSpend = 0;
-                            } else {
-                                undo.push(async () => {
-                                    await supabase.from('payments').delete().eq('id', payRow.id);
-                                    await supabase.from('patient_deposits').delete().eq('id', spentRow.id);
-                                });
+                    if (promoRow) note += ` · промокод −${formatMoney(promoOff)}`;
+                    // CALC_BILL_RPC_V1 — «Использовать баланс» — это оплата «Кошельком»
+                    // (record_payment 'wallet'): списание с депозита и платёж в смене одной
+                    // транзакцией на сервере, остаток кошелька сервер проверит сам. Строки
+                    // patient_deposits / payments из браузера больше не пишутся (их таблицы
+                    // только для RPC). Оплату принимают касса и админ — у регистратуры баланс
+                    // показан в смете, а списывает его касса.
+                    let paidNow = Number(inv.paid_amount || 0);
+                    const due = Math.max(0, Number(inv.total_amount || 0) - paidNow);
+                    if (due > 0 && wiz.payment.useBal && wizCanSpendBalance()) {
+                        const balToSpend = Math.min(await loadWizDeposit(p.id), due);
+                        if (balToSpend > 0) {
+                            const { data: paidRes, error: wErr } = await supabase.rpc('record_payment',
+                                { invoice_id: inv.id, amount: balToSpend, method: 'wallet' });
+                            if (wErr) toast('Баланс НЕ списан: ' + (wErr.message || ''), 'fail');
+                            else {
+                                paidNow = Number(paidRes && paidRes.invoice ? paidRes.invoice.paid_amount : paidNow + balToSpend);
                                 note += ` · баланс −${formatMoney(balToSpend)}`;
                             }
                         }
                     }
-                    const paidTotal = paidSoFar + balToSpend;
-                    if (paidTotal > 0 || payable === 0) {
-                        const fullyPaid = paidTotal >= payable;
-                        const { error: updErr } = await supabase.from('invoices').update({
-                            paid_amount: paidTotal,
-                            status: fullyPaid ? 'paid' : 'partial',
-                            ...(fullyPaid ? { paid_at: new Date().toISOString() } : {}),
-                        }).eq('id', inv.id);
-                        if (updErr) {
-                            for (const u of undo.reverse()) { try { await u(); } catch (_) {} }
-                            toast('Оплаты НЕ применены (' + updErr.message + ') — оплата полностью в кассе.', 'fail');
-                            note = inv.invoice_number ? `, счёт №${inv.invoice_number}` : ', счёт выставлен';
-                        } else if (fullyPaid) {
-                            const ids = patientRows.map(r => r.vs && r.vs.id).filter(Boolean);
-                            if (ids.length) await supabase.from('visit_services').update({ status: 'queued' }).in('id', ids);
-                            if (payable === 0) note += ' · полностью покрыт промокодом';
-                        }
-                    }
+                    if (Number(inv.total_amount || 0) === 0 && promoRow) note += ' · полностью покрыт промокодом';
                     // WIZ_INVOICE_PRINT_V1 — сразу открываем печатную форму счёта для
                     // пациента (тот же printableSheet/бланк, которым печатается акт).
                     try {
@@ -2742,11 +2695,11 @@ export function openServicePickerModal({
                             }
                         } catch (e) { console.warn('[wizard] queue numbers:', e && e.message); }
                         const patName = (p.fullName || [p.lastName, p.firstName].filter(Boolean).join(' ') || '—').trim();
-                        const paidNow = Math.min(paidSoFar + balToSpend, payable);
-                        const invStatus = payable === 0 || paidNow >= payable ? 'PAID' : (paidNow > 0 ? 'PARTIAL' : 'UNPAID');
-                        printableSheet({ type: 'invoice', idLine: inv.invoice_number || inv.id.slice(0, 8), data: {
+                        const invTotal = Number(inv.total_amount || 0);
+                        const invStatus = invTotal === 0 || paidNow >= invTotal ? 'PAID' : (paidNow > 0 ? 'PARTIAL' : 'UNPAID');
+                        printableSheet({ type: 'invoice', idLine: inv.invoice_number || String(inv.id), data: {
                             title: 'Амбулаторные услуги',
-                            docNo: inv.invoice_number || inv.id.slice(0, 8),
+                            docNo: inv.invoice_number || String(inv.id),
                             issueDate: 'Дата ' + new Date().toLocaleDateString('ru-RU'),
                             status: invStatus,
                             patient: [
@@ -2762,7 +2715,7 @@ export function openServicePickerModal({
                             ],
                             items: invItems,
                             queue: queueBlock,   // QUEUE_TICKET_V1
-                            subtotal, total: payable, paid: paidNow,
+                            subtotal, total: invTotal, paid: paidNow,
                         } });
                     } catch (e) { console.warn('[wizard] invoice print:', e); }
                 }
@@ -2795,7 +2748,7 @@ export function openServicePickerModal({
                         name: r.a.service?.name || 'Услуга', qty: 1, price: Number(r.unitPrice || 0), _alt: i % 2 === 1,
                     }));
                     const actTotal = actItems.reduce((sx, it) => sx + it.price, 0);
-                    const actNo = visit.visit_number || visit.id.slice(0, 8);
+                    const actNo = visit.visit_number || String(visit.id);   // CALC_BILL_RPC_V1 — id целое число, .slice нет
                     printableSheet({ type: 'act', idLine: actNo, data: {
                         title: 'Акт оказанных медицинских услуг',
                         docNo: actNo,
@@ -2831,7 +2784,7 @@ export function openServicePickerModal({
                 // invoice for the patient-paid services. Dynamic import avoids the
                 // visit-modal <-> service-picker static import cycle.
                 try {
-                    const mod = await import('./visit-modal.js?v=aug17e');
+                    const mod = await import('./visit-modal.js?v=fin2');
                     mod.openVisitModal({ visit: openServicesFor, patient: (p._raw || p), onChange: (typeof onBooked === 'function' ? onBooked : undefined) });
                 } catch (e) { console.warn('[wizard] open Services tab:', e); }
             }
@@ -2868,7 +2821,7 @@ export function openServicePickerModal({
                 if (e?.code === 'DUPLICATE_PATIENT' && e.existing) {
                     close();
                     try {
-                        const mod = await import('./registration.js?v=aug17f');
+                        const mod = await import('./registration.js?v=fin2');
                         mod.openDuplicatePatientDialog(e, {
                             onOpenExisting: async (c) => {
                                 const full = await loadPatientById(c.id);

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { startSite } from '../app.test.js';
 import { seedSite } from '../content.test.js';
 import { invalidateContentCache } from '../content.js';
+import { esc } from './layout.js';
+import { t } from '../i18n.js';
 
 test('контакты: телефон, форма обращения и мини-форма обратного звонка', async () => {
   const { server, base } = await startSite(seedSite);
@@ -155,5 +157,28 @@ test('режим работы: Пн–Пт одним диапазоном, су
     assert.match(html, /Пн–Пт 09:00–18:00, Сб 10:00–14:00/);
     // Полная таблица ниже остаётся: она отвечает на вопрос «а в воскресенье?».
     assert.match(html, /contact-hours__list/);
+  } finally { server.close(); }
+});
+
+// EASYMED_REVIEW public-site-1 — формы страницы контактов были обычным POST без
+// класса js-request-form: site.js их не улучшал, и любая ошибка заявки (неверный
+// телефон, имя из одних пробелов, шестая заявка за минуту) показывала посетителю
+// голый английский JSON вместо страницы. Обе формы обязаны нести тот же хук и
+// те же тексты, что форма записи (appointment.js) и окно заявки (layout.js).
+test('контакты: обе формы улучшаются site.js — js-request-form и тексты успеха/ошибки на языке страницы', async () => {
+  const { server, base } = await startSite(seedSite);
+  invalidateContentCache();
+  try {
+    for (const lang of ['uz', 'ru', 'en']) {
+      const html = await (await fetch(`${base}/${lang}/contact`)).text();
+      const forms = html.match(/<form class="contact-form[^>]*>/g) || [];
+      assert.equal(forms.length, 2, `${lang}: на странице форма обращения и форма обратного звонка`);
+      for (const f of forms) {
+        assert.match(f, /class="[^"]*\bjs-request-form\b/, `${lang}: форма помечена для site.js — ${f}`);
+        assert.ok(f.includes(`data-success-title="${esc(t(lang, 'form.sent_title'))}"`), `${lang}: заголовок успеха — ${f}`);
+        assert.ok(f.includes(`data-success-text="${esc(t(lang, 'form.sent_text'))}"`), `${lang}: текст успеха — ${f}`);
+        assert.ok(f.includes(`data-error-text="${esc(t(lang, 'form.error'))}"`), `${lang}: текст ошибки — ${f}`);
+      }
+    }
   } finally { server.close(); }
 });

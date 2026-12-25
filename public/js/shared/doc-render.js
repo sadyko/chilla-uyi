@@ -13,7 +13,7 @@
 // Единственная правка при переносе: buildSheetHtml больше не подставляет
 // loadDocSettings() сам (это localStorage) — настройки передаёт вызывающий.
 
-import { renderDesignedVariant, queueBlockA4 } from '../admin/views/doc-variants.js?v=docroom1';   // ACT_QUEUE_V1
+import { renderDesignedVariant, queueBlockA4 } from '../admin/views/doc-variants.js?v=fin2';   // ACT_QUEUE_V1
 export function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, ch => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
@@ -83,7 +83,10 @@ export function buildSheetHtml({ type = 'invoice', s = null, data = null, dataLi
                 + '</body></html>';
         }
     }
-    const _designed = !Array.isArray(dataList)
+    // EASYMED_REVIEW clinical-documents-funds-1 — тело вызывающего (bodyHtml) важнее
+    // оформленного варианта: вариант без data рисует ОБРАЗЕЦ, и заключение из
+    // подписанной истории (карта пациента) печаталось на «Тестов Тест Тестович».
+    const _designed = (!Array.isArray(dataList) && bodyHtml == null)
         ? renderDesignedVariant(type, variant, cfg, data || (type === 'conclusion' ? sampleConclusion() : null))
         : null;
     if (_designed) return _designed;

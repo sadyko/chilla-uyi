@@ -165,3 +165,19 @@ test('бесплатная услуга на будущий день лид не
 
   assert.equal(statusOf(db, id), 'scheduled', 'счёт выписан заранее — приход ещё не состоялся');
 });
+
+// EASYMED_REVIEW clinical-visits-queue-4 — бронь номера на будущий день открывает
+// визит заранее (ensureVisit), и лид тут же уходил в «Пришёл»: за три дня до
+// прихода оператор видел состоявшийся приход, а неявку потом не отрабатывал никто.
+test('бронь на день вперёд лид колл-центра не закрывает', () => {
+  const db = seed();
+  const day = new Date(Date.parse(today(db) + 'T00:00:00Z') + 3 * 86400000).toISOString().slice(0, 10);
+  const id = lead(db, day);
+  const walkIn = lead(db, null, 'in_process');
+
+  const r = reserveQueueNumber(db, { patient_id: 1, doctor_id: 3, day, number: 5, service_ids: [10] }, OPERATOR);
+  assert.ok(r.invoice, 'бронь прошла');
+  assert.equal(statusOf(db, id), 'scheduled', 'пациента ещё три дня не будет — «Записан», а не «Пришёл»');
+  assert.equal(statusOf(db, walkIn), 'in_process', 'лид без даты бронь вперёд тоже не закрывает');
+  db.close();
+});

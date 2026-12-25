@@ -21,10 +21,10 @@ import { supabase } from '../../supabase.js';
 import { currentClinicId } from '../tenant-tables.js';
 import { getLang } from '../i18n.js';
 import { canProcurementFull, canProcurementRequisitions } from '../permissions.js';   // PROCUREMENT_REQ_GRANT_V1
-import { currentUser } from '../data.js';
-import { openSectionImporter, downloadSectionSample } from './section-import-export.js?v=aug17e';   // PROCUREMENT_IMPORT_V2
-import { barcodeSVG } from './lab-barcode.js?v=labbc1';   // BATCH_LABELS_V1 — same Code128 generator as lab labels
-import { phoneInput } from '../phone-input.js?v=ph1';
+import { currentUser } from '../data.js?v=fin2';
+import { openSectionImporter, downloadSectionSample } from './section-import-export.js?v=fin2';   // PROCUREMENT_IMPORT_V2
+import { barcodeSVG } from './lab-barcode.js?v=fin2';   // BATCH_LABELS_V1 — same Code128 generator as lab labels
+import { phoneInput } from '../phone-input.js?v=fin2';
 
 // PHONE_INPUT_V1 — the supplier popups here style their inputs inline rather
 // than through .field CSS, so the country control's inner input has to inherit

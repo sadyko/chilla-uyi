@@ -83,6 +83,33 @@ test('деактивированная услуга (services.active=0) проп
   db.close();
 });
 
+// EASYMED_REVIEW website-admin-2 — закрытое в ЕРП отделение уходило с сайта только
+// вместе с карточкой: publishedDepartments/departmentBySlug не смотрели на
+// departments.active (врачи и услуги смотрят), и список, страница и ссылки со
+// страниц услуг на него оставались.
+test('деактивированное отделение (departments.active=0) пропадает из публичных выборок', () => {
+  const db = freshDb(); seedSite(db);
+  content.invalidateContentCache();
+  assert.equal(content.publishedDepartments(db).length, 1);
+  assert.ok(content.departmentBySlug(db, 'kardiologiya'));
+  db.prepare('UPDATE departments SET active = 0 WHERE id = 1').run();
+  content.invalidateContentCache();
+  assert.equal(content.publishedDepartments(db).length, 0, 'закрытое отделение всё ещё в списке');
+  assert.equal(content.departmentBySlug(db, 'kardiologiya'), undefined, 'закрытое отделение всё ещё открывается по слагу');
+  db.close();
+});
+
+test('строка отделения — только поля оверлея, без колонок departments', () => {
+  const db = freshDb(); seedSite(db);
+  content.invalidateContentCache();
+  const allowed = ['id', 'slug', 'image_path', 'sort_order', 'content', 'department_id'];
+  const dep = content.publishedDepartments(db)[0];
+  assert.deepEqual(Object.keys(dep).sort(), [...allowed].sort());
+  assert.equal(dep.slug, 'kardiologiya');
+  assert.deepEqual(Object.keys(content.departmentBySlug(db, 'kardiologiya')).sort(), [...allowed].sort());
+  db.close();
+});
+
 test('getSettings: дефолты + фолбэк контактов из doc_settings', () => {
   const db = freshDb();
   db.prepare("UPDATE doc_settings SET clinic_name='Клиника', phone='+998 71 123 45 67', address='Ташкент' WHERE id=1").run();

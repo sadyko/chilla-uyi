@@ -31,7 +31,7 @@ import { TYPE_RU as TYPE_RU_SHARED, STATUS_RU, CRM_STATUS_RU } from '../website-
 // REPORT_REQUESTS_TABLE_V1 — выгрузка «Все заявки» в Excel тем же помощником,
 // что и у списочных разделов: свой формат файла здесь означал бы второй
 // экспорт с другим видом ячеек в том же продукте.
-import { exportRowsToExcel } from './section-import-export.js';
+import { exportRowsToExcel } from './section-import-export.js?v=fin2';
 
 const PRESETS = [
     ['today', 'Сегодня'],
@@ -258,6 +258,9 @@ function renderReport(el, d) {
 // «Excel» выгружает ВЕСЬ период (не только показанное). Отдельного RPC не
 // заводим: у списка уже есть from/to/limit/offset, а второй источник правды
 // о заявках разошёлся бы с инбоксом при первой же правке.
+// utc_days: инбокс считает дни по часам клиники, а этот отчёт — в UTC (см.
+// шапку файла): без флага ночная заявка попала бы в «Все заявки» не того дня,
+// что в KPI «Заявки» и «Заявки по дням» (EASYMED_REVIEW website-admin-4).
 // ---------------------------------------------------------------------------
 const REQ_PAGE = 10;
 const REQ_EXPORT_CHUNK = 200;    // потолок limit на сервере (websiteRequestsList)
@@ -296,7 +299,7 @@ async function loadRequestsPage(bodyEl, countEl) {
     let out;
     try {
         out = await rpc('website_requests_list', {
-            from: state.from || undefined, to: state.to || undefined,
+            from: state.from || undefined, to: state.to || undefined, utc_days: true,
             limit: REQ_PAGE, offset: reqState.offset,
         });
     } catch (e) {
@@ -359,7 +362,7 @@ async function exportRequests(btn) {
         let total = Infinity;
         while (all.length < total && all.length < REQ_EXPORT_MAX) {
             const out = await rpc('website_requests_list', {
-                from: state.from || undefined, to: state.to || undefined,
+                from: state.from || undefined, to: state.to || undefined, utc_days: true,
                 limit: REQ_EXPORT_CHUNK, offset: all.length,
             });
             const got = (out && out.rows) || [];

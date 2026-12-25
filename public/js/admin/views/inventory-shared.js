@@ -84,15 +84,19 @@ export const selStyle = { width: '100%', height: '34px', padding: '0 8px', borde
 export const numStyle = { width: '100%', height: '34px', padding: '0 8px', border: '1px solid var(--ink-200)', borderRadius: '8px', fontSize: '13px', textAlign: 'right' };
 
 // RU movement tag; «Выдача» is kind 'dispense' + reference_type 'issue'
-// (issue_stock_lines). A plain 'dispense' is a visit dispense (Списание).
+// (issue_stock_lines) or 'requisition' (approve_requisition_and_issue — EASYMED_REVIEW
+// inventory-procurement-10). A plain 'dispense' is a visit dispense (Списание).
 const MOVEMENT_KIND = {
     receive:  { label: 'Приход',        kind: 'ok' },
     dispense: { label: 'Списание',      kind: 'info' },
     adjust:   { label: 'Корректировка', kind: 'warn' },
     void:     { label: 'Отмена',        kind: 'off' },
 };
+export function isIssueMovement(m) {
+    return !!m && m.kind === 'dispense' && (m.reference_type === 'issue' || m.reference_type === 'requisition');
+}
 export function movementTag(m) {
-    if (m.kind === 'dispense' && m.reference_type === 'issue') {
+    if (isIssueMovement(m)) {
         return Tag('Выдача', { kind: 'info', dot: true });
     }
     const t = MOVEMENT_KIND[m.kind] || { label: m.kind || '—', kind: '' };
@@ -104,7 +108,7 @@ export function movementTag(m) {
 // embed at all so callers can still show product_id.
 export async function fetchMovements({ kind, limit } = {}) {
     const selects = [
-        '*, products(name,base_unit), users(full_name,username)',
+        '*, products(name,base_unit), users(full_name)',
         '*, products(name,unit)',
         '*',
     ];

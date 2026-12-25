@@ -164,7 +164,7 @@ globalThis.fetch = async (url, opts = {}) => {
 };
 
 const { setLang } = await import('../i18n.js');
-const { renderFxPanel, openFxWindow } = await import('../views/fx-window.js?v=fxw1');
+const { renderFxPanel, openFxWindow } = await import('../views/fx-window.js?v=fin2');
 const { renderFinance } = await import('../views/finance.js?v=fin2');
 const desk = await import('../views/cashier-desk.js');
 

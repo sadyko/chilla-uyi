@@ -7,16 +7,46 @@
 // клиенту трогать on_hand напрямую.
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, fmtDateTime, field, Tag } from '../ui.js';
-import { fmtPrice, fmtQty, fmtSignedQty, loadingCard, selStyle, numStyle } from './inventory-shared.js';
+import { fmtPrice, fmtQty, fmtSignedQty, loadingCard, selStyle, numStyle } from './inventory-shared.js?v=fin2';
 
 // Локальный анти-гонковый токен (в старом файле был общий на модуль).
 let lastFetchToken = 0;
+
+// EASYMED_REVIEW inventory-procurement-8 — created_at заказов, заявок и инвентаризаций
+// пишется datetime('now'): UTC без пояса ('2026-12-24 20:30:00'). new Date() прочёл бы
+// его как местное время (в Ташкенте на 5 часов раньше). Помечаем как UTC; значения с
+// поясом ('…Z', как posted_at) не трогаем. Общий _toDate не меняем: в других таблицах
+// бывает местное время без пояса.
+const SQLITE_UTC = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+const fmtCreatedAt = (s) => fmtDateTime(typeof s === 'string' && SQLITE_UTC.test(s) ? s.replace(' ', 'T') + 'Z' : s);
 
 async function loadActiveProducts(cols = 'id,name,base_unit') {
     const { data, error } = await supabase.from('products')
         .select(cols).eq('active', 1).order('name', { ascending: true });
     if (error) throw error;
     return data || [];
+}
+
+// EASYMED_REVIEW inventory-procurement-4 — строка заказа вводится в единице ЗАКУПКИ
+// (кол-во и цена за неё), как в «Принять»; в purchase_order_items она ложится в базовых
+// единицах (receive_purchase_order и окно заказа считают в них): кол-во × pack_factor,
+// цена ÷ pack_factor, с тем же округлением, что у receive_stock_lines.
+const packOf = (p) => (p && p.pack_factor > 0 ? p.pack_factor : 1);
+const round2 = (n) => Math.round(n * 100) / 100;
+function toBaseLine(product, qty, cost) {
+    const pf = packOf(product);
+    if (pf === 1) return { qty, cost };
+    return { qty: round2(qty * pf), cost: round2(cost / pf) };
+}
+
+function unitCellNodes(p) {
+    if (!p) return [];
+    const base = p.base_unit || '';
+    const pf = packOf(p);
+    const pu = p.purchase_unit || base;
+    const out = [h('span', null, pu)];
+    if (pf !== 1) out.push(h('div', { class: 'muted', style: { fontSize: '11px', whiteSpace: 'nowrap' } }, `1 ${pu} = ${fmtQty(pf)} ${base}`.trim()));
+    return out;
 }
 
 function lineEditor(products, { withCost }) {
@@ -32,8 +62,11 @@ function lineEditor(products, { withCost }) {
         const prodSel = h('select', { style: selStyle },
             h('option', { value: '' }, '— Select product —'),
             ...products.map(p => h('option', { value: String(p.id) }, p.name)));
+        const unitCell = h('td', { style: { width: '110px' } });
         prodSel.addEventListener('change', () => {
             line.product = products.find(p => p.id === Number(prodSel.value)) || null;
+            clear(unitCell);
+            for (const n of unitCellNodes(line.product)) unitCell.appendChild(n);
         });
         const qtyInp = h('input', { type: 'number', min: '0', step: 'any', style: numStyle });
         qtyInp.addEventListener('input', () => { line.qty = qtyInp.value; });
@@ -43,7 +76,7 @@ function lineEditor(products, { withCost }) {
             class: 'btn btn-ghost btn-sm', type: 'button', title: 'Remove line',
             onclick: () => { const i = lineObjs.indexOf(line); if (i >= 0) lineObjs.splice(i, 1); tr.remove(); if (!lineObjs.length) addLine(); },
         }, '×');
-        const cells = [h('td', null, prodSel), h('td', { style: { width: '120px' } }, qtyInp)];
+        const cells = [h('td', null, prodSel), h('td', { style: { width: '120px' } }, qtyInp), unitCell];
         if (withCost) cells.push(h('td', { style: { width: '130px' } }, costInp));
         cells.push(h('td', { style: { width: '36px', textAlign: 'center' } }, removeBtn));
         const tr = h('tr', null, ...cells);
@@ -51,7 +84,7 @@ function lineEditor(products, { withCost }) {
     }
 
     addLine();
-    const headCells = [h('th', null, 'Product'), h('th', null, 'Qty')];
+    const headCells = [h('th', null, 'Product'), h('th', null, 'Qty'), h('th', null, 'Unit')];
     if (withCost) headCells.push(h('th', null, 'Unit cost'));
     headCells.push(h('th', null, ''));
 
@@ -164,7 +197,7 @@ async function fetchPOsAndPaint() {
                 h('td', null, poStatusTag(po.status)),
                 h('td', { class: 'num' }, String(nLines)),
                 h('td', { class: 'num' }, fmtPrice(po.total)),
-                h('td', null, fmtDateTime(po.created_at))));
+                h('td', null, fmtCreatedAt(po.created_at))));
         }
         poRefs.totalEl.textContent = `${rows.length} order${rows.length === 1 ? '' : 's'}`;
     } catch (e) {
@@ -176,7 +209,7 @@ async function fetchPOsAndPaint() {
 
 async function openPOModal(onSaved) {
     let products = [], suppliers = [];
-    try { products = await loadActiveProducts(); } catch (e) { toast('Failed to load products.', 'fail'); }
+    try { products = await loadActiveProducts('id,name,base_unit,purchase_unit,pack_factor'); } catch (e) { toast('Failed to load products.', 'fail'); }
     try { const r = await supabase.from('suppliers').select('id,name').eq('active', 1).order('name', { ascending: true }); suppliers = r.data || []; } catch (e) { /* optional */ }
 
     const supplierSel = h('select', { style: selStyle }, h('option', { value: '' }, '— No supplier —'),
@@ -186,7 +219,7 @@ async function openPOModal(onSaved) {
 
     const saveBtn = h('button', { class: 'btn btn-primary', type: 'button' }, 'Create order');
     saveBtn.addEventListener('click', async () => {
-        const lines = editor.getLines();
+        const lines = editor.getLines().map(l => ({ product: l.product, ...toBaseLine(l.product, l.qty, l.cost) }));
         if (!lines.length) { toast('Add at least one line.', 'fail'); return; }
         const total = lines.reduce((s, l) => s + l.qty * l.cost, 0);
         saveBtn.disabled = true; const prev = saveBtn.textContent; saveBtn.textContent = 'Creating…';
@@ -313,7 +346,7 @@ async function fetchReqsAndPaint() {
                 h('td', null, (rq.departments && rq.departments.name) || h('span', { class: 'muted' }, '—')),
                 h('td', null, reqStatusTag(rq.status)),
                 h('td', { class: 'num' }, String(nLines)),
-                h('td', null, fmtDateTime(rq.created_at))));
+                h('td', null, fmtCreatedAt(rq.created_at))));
         }
         reqRefs.totalEl.textContent = 'Заявок: ' + rows.length;
     } catch (e) {
@@ -538,7 +571,7 @@ async function fetchCountsAndPaint() {
                 h('td', null, countStatusTag(c.status)),
                 h('td', { class: 'num' }, String(lineCount.get(c.id) || 0)),
                 h('td', null, c.posted_at ? fmtDateTime(c.posted_at) : h('span', { class: 'muted' }, '—')),
-                h('td', null, fmtDateTime(c.created_at))));
+                h('td', null, fmtCreatedAt(c.created_at))));
         }
         countRefs.totalEl.textContent = `${rows.length} count${rows.length === 1 ? '' : 's'}`;
     } catch (e) {

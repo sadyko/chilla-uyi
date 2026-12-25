@@ -13,6 +13,9 @@
 // скрыт — фильтр, который молча ничего не делает, хуже отсутствующего.
 
 import { localDate, localHour, localWeekday, inLocalRange } from '../domain/day.js';
+// EASYMED_REVIEW crm-marketing-medreps-7 — кто читает заявки (crm_requests) через /api/db.
+import { canRead } from '../../db/schema-registry.js';
+import { effectiveRoles } from '../roles.js';
 // CALLCENTER_REVENUE_V1 — «кошелёк» не приход: те же деньги уже посчитаны, когда
 // принимали депозит. Правило общее с кассой и отчётами.
 //
@@ -50,7 +53,13 @@ const WEEKDAY_RU = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 
 const pct = (part, total) => (total > 0 ? Math.round((part / total) * 1000) / 10 : 0);
 
-export function callcenterReport(db, args, _user) {
+export function callcenterReport(db, args, user) {
+  // EASYMED_REVIEW crm-marketing-medreps-7 — отчёт открыт правом «Отчёты», а оно
+  // есть и у тех, кому таблица заявок закрыта (финансист, миграция 115). Им —
+  // цифры, но не люди: имя, телефон и интересующая услуга заявки остаются у тех,
+  // кто читает crm_requests (то же правило «читает её таблицы», что у run_report).
+  // ФИО и телефон финансист видит только в денежных отчётах (schema-registry.js).
+  const seesLeads = canRead('crm_requests', effectiveRoles(user));
   const from = String((args && args.from) || '').slice(0, 10);
   const to = String((args && args.to) || '').slice(0, 10);
   const where = `WHERE ${inLocalRange('r.created_at')}`;
@@ -401,7 +410,7 @@ export function callcenterReport(db, args, _user) {
     // Несколько самых давних — чтобы список можно было отработать руками,
     // а не просто посмотреть на цифру.
     oldest: staleRows.slice(0, 6).map((x) => ({
-      name: x.full_name || '—', phone: x.phone || '', days: x.days,
+      name: (seesLeads && x.full_name) || '—', phone: (seesLeads && x.phone) || '', days: x.days,
       status: STATUS_RU[x.status] || x.status, operator: x.operator,
     })),
   };
@@ -411,10 +420,18 @@ export function callcenterReport(db, args, _user) {
   //    указание, кому звонить. Смотрит в БУДУЩЕЕ, поэтому периодом тоже не
   //    фильтруется.
   const FWD_DAYS = 14;
+  // EASYMED_REVIEW crm-marketing-medreps-12 — только ЖИВЫЕ заявки (тот же набор,
+  // что подстановка у регистратуры, service-picker-modal.js). Доска закрывает
+  // заявку («Отказ», «Нецелевой», «Не пришёл») сменой статуса у самой заявки, её
+  // строки остаются 'pending': без этой проверки день оставался «занятым», и
+  // стойка не звонила заполнить дыру.
+  const FWD_LIVE = "('in_process','recall','scheduled','approved')";
   let fwdRaw = db.prepare(`
     SELECT cs.scheduled_date AS day, COUNT(DISTINCT cs.request_id) AS count
       FROM crm_request_services cs
+      JOIN crm_requests r ON r.id = cs.request_id
      WHERE cs.status = 'pending' AND cs.scheduled_date IS NOT NULL
+       AND r.status IN ${FWD_LIVE}
        AND cs.scheduled_date >= date('now','localtime')
        AND cs.scheduled_date <= date('now','localtime','+${FWD_DAYS - 1} days')
      GROUP BY day`).all();
@@ -424,6 +441,7 @@ export function callcenterReport(db, args, _user) {
       SELECT r.scheduled_date AS day, COUNT(*) AS count
         FROM crm_requests r
        WHERE r.scheduled_date IS NOT NULL AND r.scheduled_date <> ''
+         AND r.status IN ${FWD_LIVE}
          AND r.scheduled_date >= date('now','localtime')
          AND r.scheduled_date <= date('now','localtime','+${FWD_DAYS - 1} days')
        GROUP BY day`).all();
@@ -453,9 +471,9 @@ export function callcenterReport(db, args, _user) {
       LEFT JOIN users u ON u.id = r.created_by
       LEFT JOIN services s ON s.id = r.service_id
      ${where} ORDER BY r.created_at DESC`).all(...p)
-    .map((x) => [x.day, x.hour, x.name || '', x.phone || '',
+    .map((x) => [x.day, x.hour, seesLeads ? (x.name || '') : '', seesLeads ? (x.phone || '') : '',
       SOURCE_RU[x.source] || x.source || '', STATUS_RU[x.status] || x.status,
-      x.operator, x.service, x.sched, x.converted ? 'да' : 'нет']);
+      x.operator, seesLeads ? x.service : '', x.sched, x.converted ? 'да' : 'нет']);
 
   return {
     kpi: {

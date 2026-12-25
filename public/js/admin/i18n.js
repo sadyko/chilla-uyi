@@ -46,6 +46,11 @@ const I18N = {
                 'docs-archive': 'Documents',
                 'cashier-shifts': 'Cashier',
                 pacs:         'Imaging · PACS',
+                // EASYMED_REVIEW client-shell-7 — these four had no key and fell back to the NAV label.
+                queue:        'Queue',
+                crm:          'CRM · Requests',
+                'telegram-chat': 'Patient chat',
+                'cashier-head':  'Head cashier',
             },
             logout: 'Log out',
             viewAsRole: 'View as role',
@@ -128,6 +133,10 @@ const I18N = {
                 'docs-archive': 'Документы',
                 'cashier-shifts': 'Касса',
                 pacs:         'Снимки · PACS',
+                queue:        'Очередь',   // EASYMED_REVIEW client-shell-7
+                crm:          'CRM · Заявки',
+                'telegram-chat': 'Чат с пациентами',
+                'cashier-head':  'Старший кассир',
             },
             logout: 'Выйти',
             viewAsRole: 'Просмотр как роль',
@@ -211,6 +220,10 @@ const I18N = {
                 'docs-archive': 'Hujjatlar',
                 'cashier-shifts': 'Kassa',
                 pacs:         'Tasvirlar · PACS',
+                queue:        'Navbat',   // EASYMED_REVIEW client-shell-7
+                crm:          'CRM · Arizalar',
+                'telegram-chat': 'Bemorlar bilan chat',
+                'cashier-head':  'Katta kassir',
             },
             logout: 'Chiqish',
             viewAsRole: 'Rol sifatida koʻrish',
@@ -301,6 +314,58 @@ export function tr(str) {
         if (e) return (str.startsWith(' ') ? ' ' : '') + (e[currentLang] || e.en || key) + (str.endsWith(' ') ? ' ' : '');
     }
     return str;
+}
+
+// EASYMED_REVIEW client-i18n-4 — отказы сервера, в которые вставлено значение («Нет курса
+// доллара на 24.12.2026 — …», «Статья «Аренда» уже есть.», «Сначала сверьте смену №5 — …»).
+// Точного ключа у них нет: значение каждый раз своё. Здесь — тот же текст, что пишет
+// сервер, со {слотами} на месте значений; перевод каждого — обычный ключ STRINGS.
+// Список явный: подбор по всем ключам со слотами «съел» бы, например, «{n} сум» любую
+// фразу, кончающуюся на «сум». Новый такой отказ сервера — сюда и в STRINGS.
+export const SERVER_TEMPLATES = [
+    // finance.js
+    'Нет курса доллара на {d} — впишите его на вкладке «Курс доллара».',
+    'Статья «{name}» уже есть.',
+    'Статью «{name}» программа ставит сама — выберите другую.',
+    'Статья «{name}» отключена.',
+    'Курс обмена {x} — вне пределов: проверьте обе суммы.',
+    // finance-shifts.js
+    'Нет курса доллара на {d} — задайте его на вкладке «Курс доллара».',
+    'Смена раньше даты начала учёта ({d}) — её не сверяют.',
+    'Сначала сверьте смену №{n} — её деньги в том же ящике.',
+    // payroll.js
+    'Валюта оклада изменилась у: {names} — Премия и Удержание введены в старой валюте. Обнулите их и нажмите «Заполнить» снова.',
+    // deposits.js
+    'Вернуть можно только принятый депозит — этот в статусе «{s}».',
+    'На балансе пациента только {n} — остальное уже ушло в оплату услуг. Вернуть больше остатка нельзя.',
+];
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+let compiledTemplates = null;
+function templates() {
+    if (!compiledTemplates) {
+        compiledTemplates = SERVER_TEMPLATES.map((t) => ({
+            t,
+            keys: (t.match(/\{\w+\}/g) || []).map((k) => k.slice(1, -1)),
+            re: new RegExp('^' + t.split(/\{\w+\}/).map(escapeRe).join('([\\s\\S]+?)') + '$'),
+        }));
+    }
+    return compiledTemplates;
+}
+
+// Текст отказа сервера на языке экрана: точный ключ (как tr), иначе шаблон из
+// SERVER_TEMPLATES. Значение в слоте переводится, если оно само есть в словаре
+// (системная статья «Инкассация» → «Cash Collection»), иначе остаётся как есть.
+export function serverText(msg) {
+    if (msg == null || msg === '') return msg;
+    const s = String(msg);
+    if (STRINGS[s] || STRINGS[s.trim()]) return tr(s);
+    for (const { t, keys, re } of templates()) {
+        const m = re.exec(s);
+        if (!m) continue;
+        const vars = Object.fromEntries(keys.map((k, i) => [k, m[i + 1]]));
+        return tr(t).replace(/\{(\w+)\}/g, (all, k) => (k in vars ? tr(vars[k]) : all));
+    }
+    return s;
 }
 
 // ADMISSION_FORMS_V1 — перевод на ЗАДАННЫЙ язык, а не на язык интерфейса.

@@ -27,15 +27,16 @@
 // unit-tested without a DOM (see __tests__/phone-format.test.mjs).
 
 import { h, Icon, clear } from './ui.js';
+import { tr } from './i18n.js';   // EASYMED_REVIEW client-shell-7 — the same copy h() translates with
 import {
     PHONE_COUNTRIES, DEFAULT_COUNTRY, countryByIso,
-    detectCountry, fmtPhone, phoneDigits, isCodeOnly, formatPhone,
-} from './phone-format.js';
+    detectCountry, fmtPhone, phoneDigitsIntl, isCodeOnly, formatPhone,
+} from './phone-format.js?v=fin2';
 
 // Re-exported so callers need only one import.
 export {
     PHONE_COUNTRIES, DEFAULT_COUNTRY, detectCountry, fmtPhone, phoneDigits, isCodeOnly, formatPhone,
-} from './phone-format.js';
+} from './phone-format.js?v=fin2';
 
 // --- Flags ------------------------------------------------------------------
 // Deliberately simplified: at 22x16 the detail of a real flag is invisible, and
@@ -124,8 +125,8 @@ export function phoneInput(name, placeholder, opts = {}) {
     function render(keepCaret) {
         const c = detectCountry(digits);
         clear(flagBox);
-        if (c) { flagBox.appendChild(flagEl(c.iso, 'ph-flag')); trigger.title = c.name; }
-        else   { flagBox.appendChild(Icon('Phone', { size: 14 })); trigger.title = 'Выбрать страну'; }
+        if (c) { flagBox.appendChild(flagEl(c.iso, 'ph-flag')); trigger.title = tr(c.name); }
+        else   { flagBox.appendChild(Icon('Phone', { size: 14 })); trigger.title = tr('Выбрать страну'); }
 
         const next = !digits ? '' : (c ? fmtPhone(c, digits.slice(c.code.length)) : '+' + digits);
         if (next === input.value) return;
@@ -159,7 +160,8 @@ export function phoneInput(name, placeholder, opts = {}) {
     }
 
     input.addEventListener('input', () => {
-        digits = phoneDigits(input.value);
+        // EASYMED_REVIEW client-shell-6 — a pasted local number (9 digits, no «+») is Uzbek.
+        digits = phoneDigitsIntl(input.value);
         // Wiping the field drops back to the default dialling code rather than
         // leaving it bare — the next number is overwhelmingly a local one.
         if (!digits && start) digits = start.code;
@@ -173,7 +175,8 @@ export function phoneInput(name, placeholder, opts = {}) {
     Object.defineProperty(wrap, 'value', {
         get: () => (isCodeOnly(input.value) ? '' : formatPhone(input.value)),
         set: (v) => {
-            digits = phoneDigits(v);
+            // EASYMED_REVIEW client-shell-6 — a card stored as «900000011» is +998, not Turkey.
+            digits = phoneDigitsIntl(v);
             if (!digits && start) digits = start.code;
             render();
         },

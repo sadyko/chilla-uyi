@@ -268,6 +268,168 @@ test('C: прикрепить можно только депозит без па
   assert.deepEqual(err(() => cashDepositAttach(db, { movement_id: out.id, patient_id: 10 }, CASHIER)), [400, NOT_FOUND]);
 });
 
+// ---- D. отменить депозит без пациента (EASYMED_REVIEW final-fix F1) ------------------------
+//
+// Ошиблись в сумме или деньги отдали назад. «Изъять» депозитных статей не берёт, а изъятие
+// под статьёй расхода записало бы расход, которого не было, и само внесение осталось бы в
+// списке «без пациента» — его можно было прикрепить к пациенту на всю сумму. «Отменить» —
+// изъятие той же суммы и валюты под «Депозит без пациента» в смене того, кто отменил, и
+// пометка на внесении (cancelled_by_movement_id): из списка оно уходит, прикрепить нельзя.
+
+const CANCELLED = 'Депозит без пациента уже отменён.';
+const NO_CASH = 'В кассе нет такой суммы — отменить этот депозит нельзя.';
+const cancelRpc = (db, args, user) => {
+  const fn = getRpc('cash_deposit_cancel');
+  assert.ok(fn, 'RPC cash_deposit_cancel зарегистрирован');
+  return fn(db, args, user);
+};
+const marked = (db, id) => db.prepare('SELECT cancelled_by_movement_id AS c FROM cash_movements WHERE id = ?').get(id).c;
+
+test('D: ошиблись в сумме — «Отменить» и внести заново: ящик, список, прикрепление и «Отчёт кассира» — по верной сумме', () => {
+  const db = seed();
+  const unassigned = categoryIdByCode(db, 'deposit_unassigned');
+  const { movement: wrong } = cashDeposit(db, { amount: 5000000, note: 'опечатка' }, CASHIER);
+  const r = cancelRpc(db, { movement_id: wrong.id, note: 'лишний ноль' }, CASHIER);
+  const shift = openShift(db, 1);
+  const out = r.movement;
+  assert.deepEqual([out.shift_id, out.kind, out.amount, out.currency, out.category_id, out.article, out.note, out.created_by, out.attached_deposit_id],
+    [shift.id, 'out', 5000000, 'UZS', unassigned, 'Депозит без пациента', 'лишний ноль', 1, null]);
+  assert.equal(marked(db, wrong.id), out.id, 'внесение помечено отменой');
+  assert.equal(marked(db, out.id), null);
+  assert.equal(shiftReport(db, {}, CASHIER).expected_drawer, 0, 'ящик: +5 000 000 −5 000 000');
+  assert.deepEqual(cashDepositsUnassigned(db, {}, CASHIER).rows, [], 'отменённый ушёл из списка');
+
+  // Отменённый не прикрепить и не отменить второй раз (двойной щелчок, второе окно): 409, ничего нового.
+  const n = () => [count(db, 'patient_deposits'), count(db, 'payments'), count(db, 'invoices'), count(db, 'cash_movements')];
+  const was = n();
+  assert.deepEqual(err(() => cashDepositAttach(db, { movement_id: wrong.id, patient_id: 10 }, CASHIER)), [409, CANCELLED]);
+  assert.deepEqual(err(() => cancelRpc(db, { movement_id: wrong.id }, CASHIER)), [409, CANCELLED]);
+  assert.deepEqual(n(), was);
+  assert.equal(depositBalance(db, { patient_id: 10 }, CASHIER).balance, 0);
+
+  // Внесли верную сумму: в списке, в ящике и в «Отчёте кассира» — только она.
+  const { movement: right } = cashDeposit(db, { amount: 500000, note: 'верно' }, CASHIER);
+  assert.equal(shiftReport(db, {}, CASHIER).expected_drawer, 500000);
+  assert.deepEqual(cashDepositsUnassigned(db, {}, CASHIER).rows.map((x) => [x.id, x.amount]), [[right.id, 500000]]);
+  const cr = cashierReport(db, { from: today(db), to: today(db) }, CASHIER);
+  assert.deepEqual(cr.kpi.unassigned_deposits, { n: 1, uzs: 500000, usd: 0 });
+  assert.deepEqual(cr.unassigned.rows.map((row) => [row[1], row[4]]), [[500000, 'верно']]);
+  assert.equal(cr.unassigned.total, 500000);
+  assert.equal(cr.kpi.expense, 0, 'отмена — не расход');
+  assert.equal(cr.kpi.net, 0);
+  assert.deepEqual(cr.expense.rows, []);
+
+  // Прикрепили — у пациента 500 000, а не 5 000 000.
+  cashDepositAttach(db, { movement_id: right.id, patient_id: 10 }, CASHIER);
+  assert.equal(depositBalance(db, { patient_id: 10 }, CASHIER).balance, 500000);
+  assert.equal(shiftReport(db, {}, CASHIER).expected_drawer, 500000);
+});
+
+test('D Финансы: отменённый депозит — Касса 0, финансовый результат 0, «Отчёт кассира» без строки и без расхода', () => {
+  const db = seed();
+  const t = today(db);
+  const X = 300000;
+  const { movement: m } = cashDeposit(db, { amount: X, note: 'передумал' }, CASHIER);
+  cancelRpc(db, { movement_id: m.id }, CASHIER);
+  const shift = openShift(db, 1);
+  assert.equal(shiftReport(db, {}, CASHIER).expected_drawer, 0);
+  assert.deepEqual(cashDepositsUnassigned(db, {}, CASHIER).rows, []);
+
+  const cr = cashierReport(db, { from: t, to: t }, CASHIER);
+  assert.deepEqual(cr.kpi.unassigned_deposits, { n: 0, uzs: 0, usd: 0 }, 'отменённого нет в «Депозитах без пациента»');
+  assert.deepEqual(cr.unassigned.rows, []);
+  assert.deepEqual([cr.kpi.income, cr.kpi.expense, cr.kpi.handed_over, cr.kpi.net], [0, 0, 0, 0]);
+
+  // Сверка смены: +X и −X под «Депозит без пациента» — Касса не изменилась.
+  const g = finShiftGet(db, { shift_id: shift.id }, FIN);
+  assert.equal(g.expected.uzs, 0);
+  assert.equal(g.expected.cash_uzs, 0);
+  finShiftReconcile(db, { shift_id: shift.id, close: true, counted_uzs: 0, counted_usd: 0, expected: g.expected }, FIN);
+  const e = live(db, shift.id);
+  const cat = categoryIdByCode(db, 'deposit_unassigned');
+  assert.deepEqual(e.map((x) => [x.account, x.direction, x.amount, x.category_id]), [['cash', 'in', X, cat], ['cash', 'out', X, cat]]);
+  assert.equal(cashNet(e), 0);
+  assert.equal(finBalances(db, {}, FIN).balances.find((b) => b.account === 'cash' && b.currency === 'UZS').balance, 0);
+
+  // Ни выручки, ни расхода: финансовый результат 0; в «Движении денег» — приход и расход одной статьи.
+  const pnl = finReport(db, { kind: 'pnl', from: t, to: t }, FIN);
+  assert.equal(pnl.total[1], 0, 'чистая прибыль 0 — ничего не заработали и не потратили');
+  assert.ok(!pnl.rows.some((row) => row[0] === 'Прочие расходы' && row[1]), 'расхода нет');
+  const flow = finReport(db, { kind: 'cashflow', from: t, to: t }, FIN);
+  assert.deepEqual(Object.fromEntries(flow.rows.map((row) => [row[0], [row[1], row[2]]])), { 'Депозит без пациента': [X, X] });
+});
+
+test('D: отменить можно только неприкреплённый депозит без пациента; деньги должны быть в кассе того, кто отменяет; доллары — долларами', () => {
+  const db = seed();
+  const other = cashMove(db, { kind: 'in', amount: 1000, category_id: db.prepare("SELECT id FROM fin_categories WHERE name = 'Спонсорская помощь'").get().id }, CASHIER).movement;
+  for (const movement_id of [other.id, 99999, 0, 'x', undefined]) {
+    assert.deepEqual(err(() => cancelRpc(db, { movement_id }, CASHIER)), [400, NOT_FOUND], String(movement_id));
+  }
+  // Прикреплённый — 409; его изъятие при прикреплении и изъятие отмены — не депозит без пациента.
+  const { movement: a } = cashDeposit(db, { amount: 7000 }, CASHIER);
+  const { movement: attachOut } = cashDepositAttach(db, { movement_id: a.id, patient_id: 10 }, CASHIER);
+  assert.deepEqual(err(() => cancelRpc(db, { movement_id: a.id }, CASHIER)), [409, ATTACHED]);
+  assert.deepEqual(err(() => cancelRpc(db, { movement_id: attachOut.id }, CASHIER)), [400, NOT_FOUND]);
+  const { movement: c } = cashDeposit(db, { amount: 2000 }, CASHIER);
+  const { movement: cancelOut } = cancelRpc(db, { movement_id: c.id }, CASHIER);
+  assert.deepEqual(err(() => cancelRpc(db, { movement_id: cancelOut.id }, CASHIER)), [400, NOT_FOUND]);
+  assert.deepEqual(err(() => cashDepositAttach(db, { movement_id: cancelOut.id, patient_id: 10 }, CASHIER)), [400, NOT_FOUND]);
+  assert.equal(depositBalance(db, { patient_id: 10 }, CASHIER).balance, 7000);
+
+  // Второй кассир: в его ящике денег нет — отказ, ничего не записано, внесение в списке.
+  const { movement: m } = cashDeposit(db, { amount: 300000 }, CASHIER);
+  const was = count(db, 'cash_movements');
+  assert.deepEqual(err(() => cancelRpc(db, { movement_id: m.id }, CASHIER2)), [400, NO_CASH]);
+  assert.equal(count(db, 'cash_movements'), was);
+  assert.equal(marked(db, m.id), null);
+  assert.ok(cashDepositsUnassigned(db, {}, CASHIER).rows.some((x) => x.id === m.id));
+  // Деньги у него есть — изъятие в ЕГО смене.
+  cashMove(db, { kind: 'in', amount: 300000, category_id: db.prepare("SELECT id FROM fin_categories WHERE name = 'Спонсорская помощь'").get().id }, CASHIER2);
+  const r2 = cancelRpc(db, { movement_id: m.id }, CASHIER2);
+  assert.equal(r2.movement.shift_id, openShift(db, 5).id);
+  assert.equal(shiftReport(db, {}, CASHIER2).expected_drawer, 0);
+  // 1000 «Спонсорская помощь» + 7000 (прикреплён: оплата − изъятие = 0) + 2000 − 2000 (отменён) + 300000
+  assert.equal(shiftReport(db, {}, CASHIER).expected_drawer, 1000 + 7000 + 2000 - 2000 + 300000, 'ящик принявшего — как был');
+
+  // Доллары: изъятие $20 долларами, сумы ящика не тронуты; без курса.
+  const usdDb = seed({ rate: null });
+  const { movement: u } = cashDeposit(usdDb, { amount: 20, currency: 'USD' }, CASHIER);
+  const ru = cancelRpc(usdDb, { movement_id: u.id }, CASHIER);
+  assert.deepEqual([ru.movement.kind, ru.movement.currency, ru.movement.amount], ['out', 'USD', 20]);
+  const rep = shiftReport(usdDb, {}, CASHIER);
+  assert.deepEqual([rep.expected_usd, rep.expected_drawer], [0, 0]);
+  assert.deepEqual(cashDepositsUnassigned(usdDb, {}, CASHIER).rows, []);
+  // $ без долларов в ящике — отказ.
+  const { movement: u2 } = cashDeposit(usdDb, { amount: 30, currency: 'USD' }, CASHIER);
+  assert.deepEqual(err(() => cancelRpc(usdDb, { movement_id: u2.id }, CASHIER2)), [400, NO_CASH]);
+});
+
+test('D роли: отменить — админ и кассир (и дополнительной ролью); остальным 403, ничего не записано', () => {
+  const db = seed();
+  const { movement: m } = cashDeposit(db, { amount: 1000 }, CASHIER);
+  for (const u of [REG, FIN, NURSE, { id: 1, role: 'doctor', extra_roles: [] }]) {
+    assert.deepEqual(err(() => cancelRpc(db, { movement_id: m.id }, u)), [403, 'Your role is not allowed to perform this action.'], u.role);
+  }
+  assert.equal(count(db, 'cash_movements'), 1);
+  assert.equal(marked(db, m.id), null);
+  assert.equal(cancelRpc(db, { movement_id: m.id }, CASHIER).movement.kind, 'out');
+  const { movement: m2 } = cashDeposit(db, { amount: 500 }, ADMIN);
+  assert.equal(cancelRpc(db, { movement_id: m2.id }, ADMIN).movement.kind, 'out');
+  const REG_CASHIER = { id: 3, role: 'registrar', extra_roles: ['cashier'] };
+  const { movement: m3 } = cashDeposit(db, { amount: 700 }, REG_CASHIER);
+  assert.equal(cancelRpc(db, { movement_id: m3.id }, REG_CASHIER).movement.kind, 'out');
+});
+
+test('D: отказы отмены есть в словаре (en и uz)', () => {
+  const db = seed();
+  const { movement: m } = cashDeposit(db, { amount: 1000 }, CASHIER);
+  const msgs = [err(() => cancelRpc(db, { movement_id: m.id }, CASHIER2))[1]];
+  cancelRpc(db, { movement_id: m.id }, CASHIER);
+  msgs.push(err(() => cancelRpc(db, { movement_id: m.id }, CASHIER))[1]);
+  assert.deepEqual(msgs, [NO_CASH, CANCELLED]);
+  for (const s of msgs) assert.ok(STRINGS[s] && STRINGS[s].en && STRINGS[s].uz, 'нет перевода: ' + s);
+});
+
 // ---- роли ----------------------------------------------------------------------------
 
 test('роли: без «Внести» — 403 на всех трёх RPC; админ и кассир (в том числе дополнительной ролью) — можно', () => {

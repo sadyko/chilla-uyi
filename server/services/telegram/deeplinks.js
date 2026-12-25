@@ -144,11 +144,17 @@ export function rememberLead(db, chatId, key) {
     .run(String(chatId), key);
 }
 
+// EASYMED_REVIEW telegram-10 — намерение живёт сутки. Нажал «Оставить заявку»
+// и номер не прислал — через месяц он делится номером уже ради документов, и
+// бессрочное намерение съедало этот контакт: устаревший лид в CRM и «Заявка
+// принята» вместо привязки карты. Строку стираем в любом случае: устаревшая
+// не должна ждать следующего контакта.
 export function takeLead(db, chatId) {
-  const row = db.prepare('SELECT key FROM telegram_deeplink_pending WHERE chat_id = ?').get(String(chatId));
-  if (!row) return null;
+  const row = db.prepare(
+    `SELECT key FROM telegram_deeplink_pending
+      WHERE chat_id = ? AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')`).get(String(chatId));
   db.prepare('DELETE FROM telegram_deeplink_pending WHERE chat_id = ?').run(String(chatId));
-  return row.key;
+  return row ? row.key : null;
 }
 
 // Заявка ложится в website_requests — туда же, куда заявки с сайта.

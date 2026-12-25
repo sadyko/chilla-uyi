@@ -15,7 +15,7 @@ import { gw } from '../gateway.js';
 import { isBranchRestricted, getAvailableBranchIds, soleBranchId } from '../branch-context.js?v=bc3';   // EMP_BRANCH_SCOPE_V1; soleBranchId: SOLE_BRANCH_V1
 import { canEdit } from '../permissions.js';   // ROLE_DELEGATION_V1
 import { getLang } from '../i18n.js';   // EMP_STAFF_TYPE_V1
-import { phoneInput } from '../phone-input.js?v=ph1';
+import { phoneInput } from '../phone-input.js?v=fin2';
 
 // ROLE_ADMIN_ONLY_V1 — assigning a user's role is the clinic owner's job alone
 // (the DB also enforces it: users.role_id writes require current_user_is_admin()).

@@ -6,7 +6,7 @@
 // sitemap, robots).
 import { LANGS } from './i18n.js';
 import { pickContent } from './i18n.js';
-import { getSettings, publishedDoctors, publishedServices, publishedDepartments, publishedPosts, enabledLangsFromSettings } from './content.js';
+import { getSettings, publishedDoctors, publishedServices, publishedDepartments, publishedPostSlugs, enabledLangsFromSettings } from './content.js';
 
 // Абсолютный URL появляется только когда домен уже известен (seo.base_url) —
 // до этого лучше путь без хоста, чем неверный хост. Раньше эта функция была
@@ -91,7 +91,14 @@ export function sitemapXml(db) {
   const doctors = publishedDoctors(db);
   const services = publishedServices(db);
   const departments = publishedDepartments(db);
-  const posts = publishedPosts(db);
+  const posts = publishedPostSlugs(db);
+
+  // EASYMED_REVIEW public-site-9 — только страницы, которые открываются. У
+  // записи без названия ни на одном языке (публиковать пустой content можно)
+  // страница отвечает 404 на всех языках: renderDoctor/renderService/
+  // renderDepartment требуют name, renderPost — title, всё через тот же
+  // pickContent с запасными языками. Здесь то же правило.
+  const opens = (row, lang, field) => !!pickContent(row.content, lang)[field];
 
   // W2 — sitemap отдаёт только языки, включённые в settings.langs: у
   // отключённого языка все URL 302-редиректят на язык по умолчанию
@@ -101,17 +108,17 @@ export function sitemapXml(db) {
   for (const lang of enabledLangsFromSettings(settings)) {
     paths.push(`/${lang}/`);
     paths.push(`/${lang}/doctors`);
-    for (const d of doctors) paths.push(`/${lang}/doctors/${encodeURIComponent(d.slug)}`);
+    for (const d of doctors) if (opens(d, lang, 'name')) paths.push(`/${lang}/doctors/${encodeURIComponent(d.slug)}`);
     paths.push(`/${lang}/services`);
-    for (const s of services) paths.push(`/${lang}/services/${encodeURIComponent(s.slug)}`);
+    for (const s of services) if (opens(s, lang, 'name')) paths.push(`/${lang}/services/${encodeURIComponent(s.slug)}`);
     paths.push(`/${lang}/departments`);
-    for (const d of departments) paths.push(`/${lang}/departments/${encodeURIComponent(d.slug)}`);
+    for (const d of departments) if (opens(d, lang, 'name')) paths.push(`/${lang}/departments/${encodeURIComponent(d.slug)}`);
     // Fix 4 (W4, launch-gate review) — список новостей /news попадает в
     // sitemap только когда есть хоть одна опубликованная новость: то же
     // правило W4-R2, что уже прячет пункт «Новости» из меню (layout.js,
     // navItems()) — пустой раздел не должен индексироваться отдельно.
     if (posts.length > 0) paths.push(`/${lang}/news`);
-    for (const post of posts) paths.push(`/${lang}/news/${encodeURIComponent(post.slug)}`);
+    for (const post of posts) if (opens(post, lang, 'title')) paths.push(`/${lang}/news/${encodeURIComponent(post.slug)}`);
     for (const p of STATIC_PATHS.slice(3)) paths.push(`/${lang}/${p}`);
   }
 

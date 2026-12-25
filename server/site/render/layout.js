@@ -16,6 +16,19 @@ export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
 }
 
+// EASYMED_REVIEW public-site-6 — тексты ошибок формы заявки для site.js, на
+// языке страницы. data-error-text — общий сбой (сеть, сервер, лимит заявок);
+// два отказа проверки сервера называют причину сами: телефон короче 7 цифр
+// (код phone_invalid) и имя из одних пробелов (name_required). Раньше форма с
+// JS показывала на них то же «попробуйте ещё раз чуть позже», и человек
+// возвращался с тем же неверным номером. Один набор на все JS-формы: окно
+// заявки ниже, форма записи (appointment.js) и формы контактов (static-pages.js).
+export function requestErrorAttrs(lang) {
+  return ` data-error-text="${esc(t(lang, 'form.error'))}"`
+    + ` data-phone-invalid-text="${esc(t(lang, 'form.phone_invalid'))}"`
+    + ` data-required-text="${esc(`${t(lang, 'form.name')}: ${t(lang, 'form.required')}`)}"`;
+}
+
 // Настройки сайта частично по-языковые ({uz:…, ru:…}), частично простые
 // строки — берём то, что подходит, без падений на кривом JSON.
 function pickText(value, lang) {
@@ -154,7 +167,7 @@ function quickRequest(lang, path, ts) {
     '<form class="qr__form js-request-form" action="/api/requests" method="post"',
     ' data-success-title="' + f('form.sent_title') + '"',
     ' data-success-text="' + f('form.sent_text') + '"',
-    ' data-error-text="' + f('form.error') + '">',
+    requestErrorAttrs(lang) + '>',
     '<input type="hidden" name="type" value="appointment">',
     '<input type="hidden" name="lang" value="' + esc(lang) + '">',
     '<input type="hidden" name="page" value="' + esc(path) + '">',

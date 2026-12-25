@@ -112,7 +112,7 @@ globalThis.fetch = async (url, opts = {}) => {
     return { ok: true, json: async () => ({ data }), headers: { getSetCookie: () => [] } };
 };
 
-const { renderFxPanel, openFxWindow } = await import('../views/fx-window.js?v=fxw1');
+const { renderFxPanel, openFxWindow } = await import('../views/fx-window.js?v=fin2');
 const { setPreviewRole } = await import('../permissions.js');   // тот же модуль, что у fx-window.js
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children || []) all(c, out); return out; };
@@ -444,4 +444,36 @@ test('«Сегодня» не остаётся старым: перелистн�
         assert.doesNotMatch(t, /12 000 сум за/, 'старого курса нигде нет');
         assert.equal((t.match(/Сегодня:/g) || []).length, 1, 'строка одна, заменена на месте');
     } finally { novReply = NOV; decReply = DEC; unhold(); }
+});
+
+// EASYMED_REVIEW client-i18n-4 — три тоста окна показывали e.message как есть: даже отказ,
+// у которого есть ключ («Курс — число от 1 000 …»), оставался русским. «Курс на будущий
+// день вписать нельзя.» ключа не имел вовсе.
+test('отказы сервера в окне курса — на языке экрана', async () => {
+    window.dispatchEvent ??= () => {};
+    const { setLang } = await import('../i18n.js');
+    try {
+        setLang('en');
+        const root = await panelAs('finance');
+        const buy = all(root).find((n) => n.tagName === 'INPUT' && n.attrs['data-buy'] === '1');
+        buy.value = '500';
+        setError('fx_rate_set', 'Курс — число от 1 000 до 100 000, до двух знаков после запятой.');
+        fire(btn(root, /^Save the rate$/), 'click'); await tick();
+        assert.equal(lastToast()._text, 'The rate is a number from 1 000 to 100 000, with up to two decimals.');
+        setError('fx_rate_set', 'Курс на будущий день вписать нельзя.');
+        fire(btn(root, /^Save the rate$/), 'click'); await tick();
+        assert.equal(lastToast()._text, 'You cannot enter a rate for a future day.');
+        setLang('uz');
+        const admin = await panelAs('admin');
+        const [box] = inputs(admin, 'checkbox');
+        setError('fx_settings_save', 'Раздел «Финансы» вам не выдан.');
+        box.checked = false; fire(box, 'change'); await tick();
+        assert.equal(lastToast()._text, '«Moliya» boʻlimi sizga berilmagan.');
+        setError('fx_fetch_now', 'Раздел «Финансы» вам не выдан.');
+        fire(btn(admin, /^Hozir yangilash$/), 'click'); await tick(); await tick();
+        assert.equal(lastToast()._text, '«Moliya» boʻlimi sizga berilmagan.');
+    } finally {
+        setLang('ru');
+        setError('fx_rate_set'); setError('fx_settings_save'); setError('fx_fetch_now');
+    }
 });

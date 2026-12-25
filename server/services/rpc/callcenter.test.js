@@ -290,3 +290,69 @@ test('запись вперёд перечисляет 14 дней подряд,
   // Дыра в расписании обязана быть видна: это и есть повод звонить.
   assert.ok(out.forwardBook.some((x) => x.count === 0));
 });
+
+// EASYMED_REVIEW crm-marketing-medreps-12 — оператор закрывает заявку
+// («Отказ», «Нецелевой», «Не пришёл»): доска меняет статус только у самой
+// заявки, её строки услуг остаются 'pending'. Запись вперёд не должна считать
+// такой день занятым — иначе стойка не звонит, чтобы заполнить дыру.
+function bookLead(db, { inDays, lines = true }) {
+  const r = db.prepare(
+    `INSERT INTO crm_requests (full_name, phone, status, scheduled_date, created_at)
+     VALUES ('Записанный', '998900000002', 'scheduled', date('now','localtime','+' || ? || ' days'),
+             strftime('%Y-%m-%dT%H:%M:%SZ','now'))`)
+    .run(inDays).lastInsertRowid;
+  if (lines) {
+    db.prepare(`INSERT INTO crm_request_services (request_id, service_id, scheduled_date, status)
+                VALUES (?, 77, date('now','localtime','+' || ? || ' days'), 'pending')`).run(r, inDays);
+  }
+  return r;
+}
+// Ровно то, что шлёт доска (setStatus в views/crm.js): только родитель.
+const closeLead = (db, id, status) => db.prepare('UPDATE crm_requests SET status = ? WHERE id = ?').run(status, id);
+
+test('запись вперёд не считает закрытые заявки с ждущими строками услуг', () => {
+  const db = seed();
+  bookLead(db, { inDays: 2 });                                  // живая — считается
+  closeLead(db, bookLead(db, { inDays: 3 }), 'stopped');        // «Отказ»
+  closeLead(db, bookLead(db, { inDays: 4 }), 'not_qualified');  // «Нецелевой»
+  closeLead(db, bookLead(db, { inDays: 5 }), 'no_show');        // «Не пришёл»
+  closeLead(db, bookLead(db, { inDays: 6 }), 'came');           // уже пришёл
+  const recall = bookLead(db, { inDays: 7 }); closeLead(db, recall, 'recall');   // живая
+  const appr = bookLead(db, { inDays: 8 }); closeLead(db, appr, 'approved');     // живая
+  const inproc = bookLead(db, { inDays: 9 }); closeLead(db, inproc, 'in_process'); // живая
+
+  const out = callcenterReport(db, { from: '2000-01-01', to: '2000-01-02' }, USER);
+  const counts = out.forwardBook.map((x) => x.count);
+  assert.equal(counts[2], 1, 'живая запись на послезавтра видна');
+  assert.equal(counts[3], 0, '«Отказ» не занимает день');
+  assert.equal(counts[4], 0, '«Нецелевой» не занимает день');
+  assert.equal(counts[5], 0, '«Не пришёл» не занимает день');
+  assert.equal(counts[6], 0, '«Пришёл» больше не запись вперёд');
+  assert.equal(counts[7], 1, '«Перезвонить» с датой — живая запись');
+  assert.equal(counts[8], 1, '«Подтверждён» — живая запись');
+  assert.equal(counts[9], 1, '«В процессе» с датой — живая запись');
+  db.close();
+});
+
+test('запись вперёд по дате заявки (без строк услуг) тоже не считает закрытые', () => {
+  const db = seed();
+  bookLead(db, { inDays: 1, lines: false });                              // живая
+  closeLead(db, bookLead(db, { inDays: 1, lines: false }), 'stopped');    // тот же день, закрыта
+  closeLead(db, bookLead(db, { inDays: 3, lines: false }), 'not_qualified');
+
+  const out = callcenterReport(db, { from: '2000-01-01', to: '2000-01-02' }, USER);
+  assert.equal(out.forwardBook[1].count, 1, 'в счёт идёт только живая заявка');
+  assert.equal(out.forwardBook[3].count, 0, 'закрытая заявка не занимает день');
+  db.close();
+});
+
+test('закрытая заявка со строками не переключает отчёт на дату заявки и не всплывает там', () => {
+  const db = seed();
+  // Строки есть только у закрытой заявки: построчный счёт пуст, отчёт уходит
+  // на дату заявки — и там закрытая тоже не должна всплыть.
+  closeLead(db, bookLead(db, { inDays: 2 }), 'stopped');
+
+  const out = callcenterReport(db, { from: '2000-01-01', to: '2000-01-02' }, USER);
+  assert.ok(out.forwardBook.every((x) => x.count === 0), 'ни один день не занят закрытой заявкой');
+  db.close();
+});

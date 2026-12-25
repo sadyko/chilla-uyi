@@ -31,7 +31,7 @@ import {
     ageYears, todayYmd, formatYmd, isYmd,
 } from '../../shared/admission-forms.js';
 import { buildFormPrintHtml } from '../../shared/admission-form-print.js';
-import { loadPrintBranding } from '../print-branding.js';   // PRINT_BRANDING_V1
+import { loadPrintBranding } from '../print-branding.js?v=fin2';   // PRINT_BRANDING_V1
 
 // Цвет карточки отвечает на вопрос «документ заполнен?» с одного взгляда.
 const TONE = {

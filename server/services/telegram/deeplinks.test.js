@@ -592,3 +592,40 @@ test('вложенность ограничена', async () => {
   assert.ok(depth <= STEP_MAX_DEPTH + 1, 'глубина обрезана, получили ' + depth);
   assert.equal(node, undefined, 'за пределом кнопок не остаётся');
 });
+
+// EASYMED_REVIEW telegram-10 — намерение «Оставить заявку» живёт сутки.
+// Человек нажал кнопку под объявлением и номер не прислал. Через месяц он
+// делится номером, чтобы получить анализы, — а бессрочное намерение съедало
+// этот контакт: устаревший лид в CRM, «Заявка принята» вместо привязки, и
+// номер приходилось присылать второй раз.
+test('устаревшее намерение оставить заявку не забирается и стирается', () => {
+  const db = seed();
+  db.prepare("INSERT INTO telegram_deeplink_pending (chat_id, key, created_at) VALUES ('701', 'price', '2026-10-01T09:00:00Z')").run();
+  assert.equal(takeLead(db, 701), null, 'месячной давности нажатие — уже не заявка');
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM telegram_deeplink_pending WHERE chat_id = '701'").get().c, 0,
+    'строка стирается, чтобы не ждать следующего контакта');
+  db.close();
+});
+
+test('контакт через месяц после «Оставить заявку» привязывает карту, а не заводит лид', async () => {
+  const db = seed(); link(db, { key: 'price' });
+  db.prepare("INSERT INTO patients (full_name, phone, mrn) VALUES ('Алиев А.','+998900000021','P-1')").run();
+  db.prepare("INSERT INTO telegram_deeplink_pending (chat_id, key, created_at) VALUES ('606', 'price', '2026-10-01T09:00:00Z')").run();
+  const h = harness();
+  await handleUpdate(db, TOKEN, startMsg(606, '/start'), h.deps);
+  await handleUpdate(db, TOKEN, contact(606, '+998 90 000 00 21'), h.deps);
+
+  assert.ok(db.prepare("SELECT 1 FROM telegram_links WHERE chat_id = '606' AND revoked_at IS NULL").get(), 'связка создана');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM website_requests').get().n, 0, 'устаревшей заявки нет');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM crm_requests').get().n, 0, 'устаревшего лида нет');
+  db.close();
+});
+
+test('свежее намерение по-прежнему превращает контакт в заявку', async () => {
+  const db = seed(); link(db, { key: 'price' });
+  const h = harness();
+  await handleUpdate(db, TOKEN, tap(607, 'dl:l:price'), h.deps);
+  await handleUpdate(db, TOKEN, contact(607, '+998 90 000 00 21'), h.deps);
+  assert.deepEqual(db.prepare('SELECT deeplink_key FROM website_requests').all().map((r) => r.deeplink_key), ['price']);
+  db.close();
+});

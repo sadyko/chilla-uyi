@@ -6,6 +6,7 @@
 
 import { canViewSection, canEditSection, hasAnyRole } from '../roles.js';
 import { invalidateContentCache } from '../../site/content.js';
+import { localDate } from '../domain/day.js';
 
 export class RpcError extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
@@ -156,16 +157,31 @@ export function websiteRequestsList(db, args, user) {
 
   const where = [];
   const params = [];
-  if (a.from) { where.push('date(wr.created_at) >= date(?)'); params.push(a.from); }
-  if (a.to)   { where.push('date(wr.created_at) <= date(?)'); params.push(a.to); }
+  // EASYMED_REVIEW website-admin-4 — инбокс шлёт календарные даты клиники (ymdLocal),
+  // поэтому день заявки — местный: ночная заявка 02:30 по Ташкенту лежит в «Сегодня»,
+  // а не во вчерашнем UTC-дне. «Отчёт по сайту» считает всё в UTC (см. заголовок
+  // website-report.js) и шлёт utc_days: его «Все заявки» — тем же днём, что KPI.
+  const day = a.utc_days === true ? 'date(wr.created_at)' : localDate('wr.created_at');
+  if (a.from) { where.push(`${day} >= date(?)`); params.push(a.from); }
+  if (a.to)   { where.push(`${day} <= date(?)`); params.push(a.to); }
   if (a.type)   { where.push('wr.type = ?'); params.push(a.type); }
   if (a.status) { where.push('wr.status = ?'); params.push(a.status); }
   const q = a.q != null ? String(a.q).trim() : '';
   if (q) {
     // Имя — через lower_uni (регистронезависимо и для кириллицы), телефон —
-    // по цифрам: сравниваем без пробелов с обеих сторон.
-    where.push("(lower_uni(wr.full_name) LIKE lower_uni(?) OR REPLACE(wr.phone, ' ', '') LIKE ?)");
-    params.push(`%${q}%`, `%${q.replace(/\s+/g, '')}%`);
+    // по цифрам. EASYMED_REVIEW website-admin-7 — форма сайта хранит номер как
+    // набран («+998 (90) 123-45-67»), поэтому из него убираются не только пробелы,
+    // но и скобки, дефисы, плюс и точки. Запрос без цифр телефон не ищет: '%%'
+    // совпал бы с каждой заявкой.
+    const digits = q.replace(/\D/g, '');
+    if (digits) {
+      where.push(`(lower_uni(wr.full_name) LIKE lower_uni(?) OR
+        REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(wr.phone, ' ', ''), '-', ''), '(', ''), ')', ''), '+', ''), '.', '') LIKE ?)`);
+      params.push(`%${q}%`, `%${digits}%`);
+    } else {
+      where.push('lower_uni(wr.full_name) LIKE lower_uni(?)');
+      params.push(`%${q}%`);
+    }
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
@@ -239,7 +255,9 @@ export function websiteRequestUpdate(db, args, user) {
   }
 
   if (a.note) {
-    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    // EASYMED_REVIEW website-admin-5 — метка по часам клиники: toISOString() давал
+    // UTC, и история заметок отставала на пять часов.
+    const stamp = db.prepare("SELECT strftime('%Y-%m-%d %H:%M','now','localtime') s").get().s;
     const actor = (user && (user.full_name || user.username)) || 'system';
     sets.push('staff_notes = staff_notes || ?');
     params.push(`[${stamp} ${actor}] ${String(a.note)}\n`);
@@ -269,6 +287,16 @@ export function websiteRequestToCrm(db, args, user) {
       INSERT INTO crm_requests (full_name, phone, source, note, status, service_id, scheduled_date)
       VALUES (?, ?, 'website', ?, 'in_process', ?, ?)
     `).run(row.full_name, row.phone, note, row.service_id ?? null, row.preferred_date ?? null).lastInsertRowid;
+
+    // EASYMED_REVIEW website-admin-6 — запись на приём без лида (приём заявки счёл её
+    // спамом) получает ту же строку услуги, что handleRequest (server/site/requests.js)
+    // пишет обычной записи: список услуг лида CRM читает из crm_request_services, и без
+    // строки пропали бы услуга, врач и время дня.
+    if (row.type === 'appointment') {
+      db.prepare(`INSERT INTO crm_request_services (request_id, service_id, scheduled_date, status, doctor_id, note)
+                  VALUES (?, ?, ?, 'pending', ?, ?)`)
+        .run(crmId, row.service_id ?? null, row.preferred_date ?? null, row.doctor_id ?? null, row.preferred_time || null);
+    }
 
     db.prepare(`UPDATE website_requests
                    SET crm_request_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')

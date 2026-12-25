@@ -9,9 +9,10 @@
 // what you see in the preview.
 
 import { h, Icon, PageHead, toast, clear } from '../ui.js';
-import { sanitizeRichHtml } from '../sanitize.js';
+import { tr } from '../i18n.js';
+import { sanitizeRichHtml } from '../sanitize.js?v=fin2';
 import { supabase } from '../../supabase.js';
-import { currentUser } from '../data.js';
+import { currentUser } from '../data.js?v=fin2';
 import {
     DEFAULT_DOC_SETTINGS,
     loadDocSettings,
@@ -21,7 +22,7 @@ import {
     DOC_VARIANTS,
     loadDocBrandingAsync,
     applyCompanyBranding,
-} from './doc-settings.js?v=sep04cut';   // ONE shared instance — ?v=db9 must match in EVERY importer (incl. admin.js + visit-modal)
+} from './doc-settings.js?v=fin2';   // ONE shared instance — ?v=db9 must match in EVERY importer (incl. admin.js + visit-modal)
 
 const DOC_TYPES = [
     { id: 'conclusion', label: 'Заключение врача', icon: 'Stethoscope', sub: 'Клинический отчёт',    paper: 'A4' },
@@ -55,6 +56,15 @@ const state = {
 };
 let containerRef = null;
 
+// EASYMED_REVIEW clinical-documents-funds-6 — doc_branding пишет только администратор
+// (server/db/schema-registry.js; роль или дополнительная роль, как effectiveRoles на
+// сервере). Экран открывают и врач, лаборант, медсестра с правом 'documents' — им
+// «Сохранить» не даём: правки ушли бы в 403.
+function canSaveBranding() {
+    const u = currentUser() || {};
+    return u.role === 'admin' || (Array.isArray(u.extra_roles) && u.extra_roles.includes('admin'));
+}
+
 export async function renderDocuments(container) {
     containerRef = container;
     state.s     = loadDocSettings();
@@ -70,6 +80,8 @@ export async function renderDocuments(container) {
 // ---------------------------------------------------------------------------
 function paint() {
     clear(containerRef);
+    const canSave = canSaveBranding();
+    const onlyAdmin = 'Сохранять шаблоны документов может только администратор.';
 
     containerRef.appendChild(h('div', { class: 'fade-in', style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
         PageHead({
@@ -93,18 +105,29 @@ function paint() {
                         paint();
                     },
                 }, Icon('Refresh', { size: 14 }), ' Reset'),
+                // EASYMED_REVIEW clinical-documents-funds-6 — «сохранено» говорим только
+                // после ответа базы; при отказе правки остаются на экране, кнопка — «Save».
                 h('button', {
-                    class: state.dirty ? 'btn btn-primary' : 'btn btn-outline',
-                    disabled: state.dirty ? null : '',
-                    onclick: () => {
-                        saveDocSettings(state.s);
+                    class: state.dirty && canSave ? 'btn btn-primary' : 'btn btn-outline',
+                    disabled: !canSave || !state.dirty,
+                    title: canSave ? null : onlyAdmin,
+                    onclick: async (e) => {
+                        const btn = e.currentTarget;
+                        btn.disabled = true;
+                        const res = await saveDocSettings(state.s);
+                        if (!res.ok) {
+                            btn.disabled = false;
+                            toast(tr('Шаблоны документов не сохранены: {e}').replace('{e}', () => res.error), 'fail');
+                            return;
+                        }
                         state.dirty = false;
-                        toast('Document templates saved. Every Print button now uses these settings.');
+                        toast(tr('Document templates saved. Every Print button now uses these settings.'), 'ok');
                         paint();
                     },
                 }, Icon('Check', { size: 14 }), state.dirty ? ' Save' : ' Saved'),
             ],
         }),
+        canSave ? null : h('div', { class: 'muted', style: { fontSize: '12px' } }, onlyAdmin),
 
         // Doc type tabs
         h('div', { class: 'tabs', style: { background: 'var(--ink-25)', borderRadius: '12px', padding: '6px', display: 'flex', gap: '4px', flexWrap: 'wrap' } },
@@ -315,13 +338,41 @@ function logoField() {
     );
 }
 
+// EASYMED_REVIEW clinical-documents-funds-6 — логотип уменьшаем ДО data URL, как
+// «Компания» (documents-settings.js): настройки уходят в doc_branding одним JSON через
+// /api/db, а у него предел тела 100 KB (server/app.js). Сырой PNG на 300 KB давал 413,
+// и правки шаблонов откатывались при следующей загрузке. Остальные настройки — ещё
+// несколько KB того же JSON, поэтому предел логотипа ниже, чем у «Компании».
+const LOGO_MAX_DIM = 220;
+const LOGO_MAX_CHARS = 70000;
+
 function handleLogoFile(file) {
     if (!file) return;
-    if (!/^image\//.test(file.type)) { toast('Please choose an image file (PNG, JPG or SVG).', 'fail'); return; }
-    if (file.size > 1024 * 1024) { toast('Logo too large — please use an image under 1 MB.', 'fail'); return; }
+    if (!/^image\//.test(file.type)) { toast(tr('Please choose an image file (PNG, JPG or SVG).'), 'fail'); return; }
+    if (file.size > 1024 * 1024) { toast(tr('Logo too large — please use an image under 1 MB.'), 'fail'); return; }
+    const unreadable = () => toast(tr('Could not read that file.'), 'fail');
     const reader = new FileReader();
-    reader.onload  = () => set({ logoDataUrl: reader.result });
-    reader.onerror = () => toast('Could not read that file.', 'fail');
+    reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+            // SVG без своих размеров отдаёт 0 — рисуем его квадратом.
+            const w0 = img.width || LOGO_MAX_DIM, h0 = img.height || LOGO_MAX_DIM;
+            const scale = Math.min(1, LOGO_MAX_DIM / Math.max(w0, h0));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(w0 * scale));
+            canvas.height = Math.max(1, Math.round(h0 * scale));
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            const url = canvas.toDataURL('image/png');
+            if (url.length > LOGO_MAX_CHARS) {
+                toast(tr('Логотип слишком большой даже после уменьшения — выберите изображение попроще.'), 'fail');
+                return;
+            }
+            set({ logoDataUrl: url });
+        };
+        img.onerror = unreadable;
+        img.src = reader.result;
+    };
+    reader.onerror = unreadable;
     reader.readAsDataURL(file);
 }
 

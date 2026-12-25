@@ -57,10 +57,11 @@ test('обычной карточки показателей в блоке бо�
 
 // Точный номер метки здесь не закрепляем: ward-beds.js правят и по другим
 // поводам, и каждый раз метка в admin.js растёт. Важно одно — что браузеру не
-// отдадут копии, закэшированные до появления листа.
+// отдадут копии, закэшированные до появления листа. Метка выпуска (fin2,
+// import-tags-fin2.test.mjs) тоже новее ahx1/ahx2.
 test('метки версий обновлены', () => {
   assert.match(beds, /'\.\/admission-health\.js\?v=ahx3'/);
-  assert.match(admin, /'\.\/admin\/views\/ward-beds\.js\?v=ahx\d+'/);
+  assert.match(admin, /'\.\/admin\/views\/ward-beds\.js\?v=(?:ahx\d+|fin2)'/);
   assert.match(html, /css\/admin-views\.css\?v=ahx\d+"/);
   assert.doesNotMatch(html, /css\/admin-views\.css\?v=ahx1"/);
   for (const src of [beds, admin]) assert.doesNotMatch(src, /\?v=ahx[12]'/);

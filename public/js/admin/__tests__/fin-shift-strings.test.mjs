@@ -349,6 +349,7 @@ test('en: отказ cash_move в кассе — переведён', () => inLa
   replies.cash_move = { refuse: 'Статья не найдена — обновите список.' };
   desk.__test_moveModal(mkEl('div'), 'in');
   const ov = document.body.children.at(-1);
+  all(ov).find((n) => n.tagName === 'SELECT').value = '5';   // cashier-3 — статью выбирает кассир
   all(ov).find((n) => n.tagName === 'INPUT').value = '1000';
   const go = all(ov).find((n) => n.tagName === 'BUTTON' && flat(textOf(n)) === 'Add');
   assert.ok(go, 'кнопка: ' + all(ov).filter((n) => n.tagName === 'BUTTON').map((n) => flat(textOf(n))).join(' | '));

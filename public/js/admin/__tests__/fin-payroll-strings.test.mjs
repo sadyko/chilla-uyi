@@ -24,8 +24,10 @@ const blockNext = source.indexOf('// FIN_REPORTS_V1 —', blockStart);
 const block = source.slice(blockStart, blockNext > 0 ? blockNext : source.lastIndexOf('};'));
 const NEW = [...block.matchAll(/^\s+("(?:[^"\\]|\\.)*"): \{/gm)].map((m) => JSON.parse(m[1]));
 // Где они стоят: экран, сервер, карточка сотрудника, «Зарплата врачей», вкладки «Финансов».
+// EASYMED_REVIEW client-i18n-4 — шаблоны отказов сервера переехали из finance-payroll.js в i18n.js
+// (SERVER_TEMPLATES, общий для всех экранов «Финансов»).
 const CODE = ['public/js/admin/views/finance-payroll.js', 'server/services/rpc/payroll.js', 'public/js/admin/views/employees.js',
-  'public/js/admin/views/doctor-pay.js', 'public/js/admin/views/finance.js'].map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8'));
+  'public/js/admin/views/doctor-pay.js', 'public/js/admin/views/finance.js', 'public/js/admin/i18n.js'].map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8'));
 // Уже переведены раньше и снова нужны вкладке.
 const REUSED = ['Курс доллара', 'нет курса', 'Черновик', 'Подтверждён', 'Заполнить', 'Касса', 'Карта', 'Валюта', 'Сумма',
   'Курс', 'Дата', 'Тип', 'Примечание', 'Итого', 'Сохранить', 'Отмена', 'Процент (%)', 'Предыдущий месяц', 'Следующий месяц',

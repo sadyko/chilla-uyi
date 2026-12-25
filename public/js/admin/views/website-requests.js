@@ -43,11 +43,6 @@ const PERIODS = [
     ['all', 'Все'],
 ];
 
-// «Создать лид в CRM» — только для обращений, у которых ещё нет своего лида
-// (appointment — уже сама по себе запись; contact/callback ведут в воронку
-// CRM только когда оператор так решит).
-const CONVERTIBLE_TYPES = new Set(['contact', 'callback']);
-
 const state = {
     period: 'all',
     type: '',
@@ -380,9 +375,11 @@ function openModal(row0) {
             // Раньше applyLocally({ note }) клал бесполезный ключ `note` на r и
             // не трогал r.staff_notes, поэтому новая заметка появлялась только
             // после перезагрузки. Формируем строку ТЕМ ЖЕ форматом, что и
-            // сервер (см. websiteRequestUpdate: stamp = ISO-строка до минут,
-            // 'T' → пробел), и дописываем её локально сразу.
-            const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+            // сервер (см. websiteRequestUpdate: 'YYYY-MM-DD HH:MM' по часам
+            // клиники), и дописываем её локально сразу. EASYMED_REVIEW
+            // website-admin-5 — местное время, не toISOString() (тот давал UTC).
+            const now = new Date();
+            const stamp = `${ymdLocal(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
             const me = (window.easymed && window.easymed.state && window.easymed.state.user) || {};
             const actor = me.full_name || me.username || 'system';
             const line = `[${stamp} ${actor}] ${note}\n`;
@@ -404,7 +401,12 @@ function openModal(row0) {
         }
         bodyEl.appendChild(statusRow);
 
-        if (CONVERTIBLE_TYPES.has(r.type) && r.crm_request_id == null) {
+        // «Создать лид в CRM» — у любой заявки, у которой ещё нет своего лида. Обычная
+        // запись на приём получает лид сама при приёме; contact/callback ведут в воронку
+        // CRM только когда оператор так решит. EASYMED_REVIEW website-admin-6 — запись на
+        // приём, которую приём заявки счёл спамом, лежит без лида, и перевести её в CRM
+        // можно только отсюда.
+        if (r.crm_request_id == null) {
             const convertBtn = h('button', { class: 'btn btn-primary', type: 'button', style: { marginTop: '16px' } },
                 Icon('ArrowRight', { size: 14 }), ' ', 'Создать лид в CRM');
             convertBtn.addEventListener('click', async () => {

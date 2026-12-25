@@ -120,6 +120,34 @@ test('два сообщения в одном чтении разбираютс�
   assert.equal(out.length, 2);
 });
 
+// EASYMED_REVIEW lab-diagnostics-9 — после 0x1C стоит не 0x0D (переходник прислал LF
+// вместо CR). Раньше extractFrames ждал CR на том же 0x1C вечно: все следующие верные
+// кадры этого соединения лежали непрочитанными и без ответа, пока буфер не дорастал до
+// 256 КБ и не сбрасывался целиком одним AR.
+test('кадр с испорченным хвостом не задерживает следующие', () => {
+  const f = (m, tail = [0x1c, 0x0d]) => Buffer.concat([Buffer.from([0x0b]), Buffer.from(m), Buffer.from(tail)]);
+  const a = oru({ control: 'A' }), b = oru({ control: 'B' }), c = oru({ control: 'C' });
+  const [out, rest] = extractFrames(Buffer.concat([f(a, [0x1c, 0x0a]), f(b), f(c)]));
+  assert.deepEqual(out, [a, b, c], 'кадр с LF вместо CR принят, следующие — тоже');
+  assert.equal(rest.length, 0, 'в буфере ничего не застряло');
+
+  // Испорченный хвост в конце чтения — кадр тоже принят; лишний LF кадром не станет
+  // (его отбросит следующий 0x0B).
+  const [one, rest1] = extractFrames(f(a, [0x1c, 0x0a]));
+  assert.deepEqual(one, [a]);
+  assert.ok(!rest1.includes(0x0b), 'начатого кадра в буфере нет');
+});
+
+test('0x1C последним байтом чтения — ждём CR, а не принимаем кадр раньше времени', () => {
+  const msg = oru({ control: 'A' });
+  const whole = Buffer.concat([Buffer.from([0x0b]), Buffer.from(msg), Buffer.from([0x1c, 0x0d])]);
+  const [a, restA] = extractFrames(whole.slice(0, -1));   // ...0x1C | 0x0D придёт следующим чтением
+  assert.equal(a.length, 0);
+  const [b, restB] = extractFrames(Buffer.concat([restA, whole.slice(-1)]));
+  assert.deepEqual(b, [msg]);
+  assert.equal(restB.length, 0, 'CR съеден вместе с кадром');
+});
+
 // --- приём -------------------------------------------------------------------
 
 test('результат ложится в заказ и доводит его до «Проверить и выдать»', () => {
@@ -296,5 +324,87 @@ test('выданный заказ не возвращается в работу'
   db.prepare("UPDATE visit_services SET status='completed' WHERE id=?").run(vs);
   ingestMessage(db, { raw: oru({ sample: `LAB-${String(vs).padStart(6, '0')}`, obx: [{ code: 'WBC', value: '6.2' }] }) });
   assert.equal(db.prepare('SELECT status FROM visit_services WHERE id=?').get(vs).status, 'completed');
+  db.close();
+});
+
+// EASYMED_REVIEW lab-diagnostics-1 — повторный прогон пробирки уже выданного
+// заказа не переписывает подписанные числа: иначе бот отправил бы пациенту
+// новое значение как проверенное. Повтор ложится в лоток, лаборант решает сам.
+test('повторный прогон выданного заказа не трогает подписанный результат и ложится в лоток', () => {
+  const { db, vs } = seed();
+  const sample = `LAB-${String(vs).padStart(6, '0')}`;
+  db.prepare("INSERT INTO users (id,username,password_hash,role,full_name) VALUES (5,'l','x','lab','Лаборант')").run();
+  ingestMessage(db, { raw: oru({ sample, obx: [{ code: 'WBC', value: '6.2' }] }) });
+  db.prepare("UPDATE lab_results SET verified_by=5, verified_at='2026-12-24T08:00:00Z' WHERE visit_service_id=?").run(vs);
+  db.prepare("UPDATE visit_services SET status='completed' WHERE id=?").run(vs);
+
+  const r = ingestMessage(db, { raw: oru({ sample, control: 'MSG0002', obx: [{ code: 'WBC', value: '15.9' }] }) });
+
+  assert.equal(r.ok, true, 'для прибора это успех: результат у нас');
+  assert.equal(r.status, 'unmatched');
+  const row = db.prepare('SELECT * FROM lab_results WHERE visit_service_id=?').get(vs);
+  assert.equal(row.value, '6.2', 'подписанное значение не переписано');
+  assert.equal(row.flag, 'normal');
+  assert.equal(row.verified_at, '2026-12-24T08:00:00Z');
+  assert.equal(db.prepare('SELECT status FROM visit_services WHERE id=?').get(vs).status, 'completed');
+
+  const open = db.prepare('SELECT * FROM lab_device_messages WHERE resolved_at IS NULL').all();
+  assert.equal(open.length, 1, 'повтор виден в лотке');
+  assert.equal(open[0].status, 'unmatched');
+  assert.equal(open[0].visit_service_id, vs, 'в лотке видно, чей это заказ');
+  assert.match(open[0].detail, new RegExp(`${sample} уже выдан`));
+  assert.ok(open[0].raw.includes('15.9'), 'присланное сохранено целиком');
+  db.close();
+});
+
+// EASYMED_REVIEW lab-diagnostics-4 — нормы клиники по полу важнее общей и
+// прибора: тот же гемоглобин у женщины и у мужчины помечается по-разному.
+function seedSex(gender) {
+  const { db, vs, panel } = seed();
+  db.prepare("UPDATE patients SET gender=?").run(gender);
+  db.prepare(`INSERT INTO lab_panel_analytes (panel_id, code, name, unit, ref_low_m, ref_high_m, ref_low_f, ref_high_f)
+              VALUES (?,'HGB2','Гемоглобин','г/л',130,170,120,150)`).run(panel);
+  db.prepare(`INSERT INTO lab_panel_analytes (panel_id, code, name, unit, ref_low, ref_high, ref_low_f, ref_high_f)
+              VALUES (?,'RBC','Эритроциты','10^12/л',3.8,5.8,3.8,4.4)`).run(panel);
+  const raw = oru({ sample: `LAB-${String(vs).padStart(6, '0')}`, obx: [
+    { code: 'HGB2', value: '125', range: '130-175', flag: 'L' },
+    { code: 'RBC', value: '5.1', range: '4.0-5.5', flag: 'N' },
+  ] });
+  ingestMessage(db, { raw });
+  const get = (p) => db.prepare('SELECT flag, reference_range, ref_low, ref_high FROM lab_results WHERE parameter=?').get(p);
+  return { db, hgb: get('Гемоглобин'), rbc: get('Эритроциты') };
+}
+
+test('у женщины флаг и норма — по женской норме клиники', () => {
+  const { db, hgb, rbc } = seedSex('female');
+  assert.deepEqual(hgb, { flag: 'normal', reference_range: '120–150', ref_low: 120, ref_high: 150 },
+    '125 г/л для женщины — норма, хотя прибор сказал L по своему 130-175');
+  assert.deepEqual(rbc, { flag: 'high', reference_range: '3.8–4.4', ref_low: 3.8, ref_high: 4.4 },
+    '5.1 выше женской нормы 3.8–4.4, хотя в общую 3.8–5.8 входит');
+  db.close();
+});
+
+// EASYMED_REVIEW lab-diagnostics-3 (доработка) — норма с одной границей пишется
+// так же, как её показывает и шлёт лист пациента (refFor: «≤ 5», «≥ 3»), а не
+// «–5» / «3–»: «–5» в окне проверки читается как «минус пять», и одна и та же
+// норма в двух записях выглядела бы как правка.
+test('норма с одной границей — «≤ 5» и «≥ 3», как в листе пациента', () => {
+  const { db, vs, panel } = seed();
+  db.prepare(`INSERT INTO lab_panel_analytes (panel_id, code, name, unit, ref_low, ref_high)
+              VALUES (?,'CRP','СРБ','мг/л',NULL,5), (?,'FE','Ферритин','нг/мл',3,NULL)`).run(panel, panel);
+  ingestMessage(db, { raw: oru({ sample: `LAB-${String(vs).padStart(6, '0')}`, obx: [
+    { code: 'CRP', value: '7.2', range: '0-5' }, { code: 'FE', value: '40', range: '10-120' },
+  ] }) });
+  const get = (p) => ({ ...db.prepare('SELECT flag, reference_range, ref_low, ref_high FROM lab_results WHERE parameter=?').get(p) });
+  assert.deepEqual(get('СРБ'), { flag: 'high', reference_range: '≤ 5', ref_low: null, ref_high: 5 });
+  assert.deepEqual(get('Ферритин'), { flag: 'normal', reference_range: '≥ 3', ref_low: 3, ref_high: null });
+  db.close();
+});
+
+test('у мужчины — по мужской норме, без своей нормы по полу — по общей', () => {
+  const { db, hgb, rbc } = seedSex('male');
+  assert.deepEqual(hgb, { flag: 'low', reference_range: '130–170', ref_low: 130, ref_high: 170 });
+  assert.deepEqual(rbc, { flag: 'normal', reference_range: '3.8–5.8', ref_low: 3.8, ref_high: 5.8 },
+    'мужской нормы у эритроцитов нет — общая');
   db.close();
 });

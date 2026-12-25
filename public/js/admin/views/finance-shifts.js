@@ -22,7 +22,7 @@
 // действие идёт, кнопка заперта.
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, field } from '../ui.js';
-import { tr } from '../i18n.js';
+import { tr, serverText } from '../i18n.js';
 import { formatRate, formatUsd } from '../../shared/fx.js?v=fx1';   // тот же адрес, что у кассы
 
 const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));
@@ -39,7 +39,8 @@ const STATUS_COLOR = { open: 'var(--primary-700, #0f766e)', pending: 'var(--warn
 const ACTION = { open: 'Закрыть и сверить', pending: 'Сверить', confirmed: 'Сверить заново' };
 
 const uzs = (n) => { const v = Number(n) || 0; return (v < 0 ? '−' : '') + formatRate(Math.abs(v)); };
-const errText = (error, fallback) => (error && error.message ? tr(error.message) : tr(fallback));
+// EASYMED_REVIEW client-i18n-4 — serverText: отказ с номером смены или днём внутри тоже переводится.
+const errText = (error, fallback) => (error && error.message ? serverText(error.message) : tr(fallback));
 const failBox = (error, fallback) => h('div', { class: 'muted', 'data-error': '1' }, errText(error, fallback));
 const blockedText = (n) => fmt('Сначала сверьте смену №{n} — её деньги в том же ящике.', { n });
 

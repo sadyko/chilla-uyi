@@ -6,8 +6,8 @@
 import { supabase } from '../../supabase.js';
 import { h, Icon, PageHead, toast, clear, fmtDateTime } from '../ui.js';
 import { hasRestriction, scopedProviderId } from '../permissions.js';
-import { currentUser } from '../data.js';
-import { openItemPickerModal } from './item-picker-modal.js?v=billoptin1';   // PROC_PRODUCTS_V1 — reuse the dispense picker
+import { currentUser } from '../data.js?v=fin2';
+import { openItemPickerModal } from './item-picker-modal.js?v=fin2';   // PROC_PRODUCTS_V1 — reuse the dispense picker
 
 const STATUS_RU = { added: 'Назначено', queued: 'В очереди', in_progress: 'Выполняется', completed: 'Выполнено' };
 const OPEN = ['added', 'queued', 'in_progress'];

@@ -189,7 +189,10 @@ export function renderDesignedVariant(type, variant, s, d) {
     d = d || {};
     if (type === 'conclusion') return (variant === 'compact') ? conclusionCompact(s, d) : conclusionClassic(s, d);
     if (type === 'lab') { const ld = (d && d.groups && d.groups.length) ? d : sampleLab(); return (variant === 'compact') ? labCompact(s, ld) : labClassic(s, ld); }
-    if (type === 'diag') { const id = (d && (d.__editor || d.description || d.conclusion)) ? d : sampleImaging(); return (variant === 'compact') ? imagingCompact(s, id) : imagingClassic(s, id); }
+    // EASYMED_REVIEW clinical-documents-funds-1 — образец только когда данных нет вовсе
+    // (предпросмотр настроек). Документ, подписанный без текста, — всё равно документ
+    // этого пациента, а не МРТ «Примеров Пример Примерович».
+    if (type === 'diag') { const id = (d && (d.__editor || d.description || d.conclusion || d.patientName || d.mrn || (Array.isArray(d.images) && d.images.length))) ? d : sampleImaging(); return (variant === 'compact') ? imagingCompact(s, id) : imagingClassic(s, id); }
     if (type === 'invoice') { const vd = (d && d.items && d.items.length) ? d : sampleInvoice(); return (variant === 'thermal') ? invoiceThermal(s, vd) : (variant === 'compact') ? invoiceCompact(s, vd) : invoiceClassic(s, vd); }
     // FISCAL_80MM_V1 — 'classic' = лента 58мм, 'classic80' = лента 80мм.
     // Различаются ТОЛЬКО геометрией (ширина ленты и печатное поле); вёрстка
@@ -935,6 +938,13 @@ function fiscalClassic(s, d, rollMm = 58) {
     const paperMm = rollMm >= 80 ? 80 : 58;
     const bodyMm = paperMm === 80 ? 72 : 46;
     const t = invoiceTotals(d);
+    // RECEIPT_PAID_DEBT_V1 — строка способа оплаты печатала сумму чека, то есть «оплачено
+    // всё», даже когда приняли часть, а остальное оставили долгом. Касса передаёт paid —
+    // сколько по этому чеку принято; меньше суммы чека — способ с принятым и строка
+    // «Остаток долга». paid нет или он не меньше суммы — чек прежний, байт в байт.
+    const paidNum = (d.paid === null || d.paid === undefined || d.paid === '') ? NaN : Number(d.paid);
+    const partPaid = Number.isFinite(paidNum) && paidNum < t.total - 0.005 ? Math.max(0, paidNum) : null;
+    const debtLine = partPaid === null ? '' : `<div class="f-kv"><span>Остаток долга</span><b>${money(t.total - partPaid)}</b></div>`;
     const logo = (s.logoUrl || s.logoDataUrl) ? `<div class="f-logo"><img src="${esc(s.logoUrl || s.logoDataUrl)}" alt="" style="max-width:14mm;height:auto;filter:grayscale(1) contrast(1.5);"></div>` : '';
     const items = (d.items || []).map((it, i) => `<div class="f-item"><div class="f-item-n">${i + 1}. ${esc(it.name)}</div><div class="f-item-r"><span>${esc(it.qty || 1)} × ${money(it.price)}</span><b>${money(Number(it.qty || 1) * Number(it.price || 0))}</b></div>${performerLine(it)}</div>`).join('');
     return `<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><title>Чек · ${esc(d.docNo || '')}</title><style>
@@ -981,7 +991,7 @@ ${items}
 <div class="f-hr"></div>
 ${t.discount > 0 ? `<div class="f-kv"><span>Подытог</span><b>${money(t.subtotal)}</b></div><div class="f-kv"><span>Скидка</span><b>−${money(t.discount)}</b></div>` : ''}
 <div class="f-tot"><span>ИТОГО</span><b>${money(t.total)} сум</b></div>
-<div class="f-kv"><span>${esc(d.payMethod || d.method || 'Оплачено')}</span><b>${money(t.total)}</b></div>
+<div class="f-kv"><span>${esc(d.payMethod || d.method || 'Оплачено')}</span><b>${money(partPaid === null ? t.total : partPaid)}</b></div>${debtLine}
 <div class="f-hr"></div>
 <div class="f-thanks">Спасибо за обращение! · Tashrifingiz uchun rahmat!</div>
 ${queueBlockHtml(d)}

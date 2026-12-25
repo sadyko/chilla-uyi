@@ -11,6 +11,11 @@
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast } from '../ui.js';
+import { tr } from '../i18n.js';   // EASYMED_REVIEW crm-marketing-medreps-8 — тосты и надписи на языке экрана
+
+// EASYMED_REVIEW crm-marketing-medreps-8 — надпись с подстановкой: ключ словаря один
+// («Визит {day} · …»), значения ставятся после tr().
+const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 
 const COLUMNS = [
     ['pending',     'Не обзвонён',      '#eef2f5', '#4a5b66'],
@@ -178,7 +183,7 @@ export async function openCustDev(host, onClose) {
                 shown = Math.min(shown + CARD_PAGE, mine.length);
                 const left = mine.length - shown;
                 if (left <= 0) more.remove();
-                else more.textContent = 'Показать ещё ' + Math.min(CARD_PAGE, left);
+                else more.textContent = fmt('Показать ещё {n}', { n: Math.min(CARD_PAGE, left) });
             }
             showMore();
             board.appendChild(h('div', {
@@ -205,7 +210,7 @@ export async function openCustDev(host, onClose) {
     function card(r) {
         const line = (label, value, dim) => h('div', {
             style: { fontSize: '12px', marginTop: '3px', overflowWrap: 'anywhere', color: dim ? 'var(--ink-500)' : 'inherit' },
-        }, label ? h('span', { class: 'muted' }, label + ': ') : null, value);
+        }, label ? h('span', { class: 'muted' }, tr(label) + ': ') : null, value);
 
         const CHIP = {
             yes: ['Доволен',      'var(--ok-700, #15803d)',   'var(--ok-50, #e9f7ef)'],
@@ -215,12 +220,12 @@ export async function openCustDev(host, onClose) {
         const rateChip = (field, short) => {
             const [text, fg, bg] = CHIP[r[field]] || ['Не оценено', 'var(--ink-500)', 'var(--ink-50, #f1f4f5)'];
             return h('span', {
-                title: RATES.find((x) => x[0] === field)[2] + ': ' + text.toLowerCase(),
+                title: tr(RATES.find((x) => x[0] === field)[2]) + ': ' + tr(text).toLowerCase(),
                 style: {
                     display: 'inline-block', padding: '2px 8px', borderRadius: '999px', fontSize: '11px',
                     background: bg, color: fg, fontWeight: r[field] ? 700 : 500,
                 },
-            }, short + ': ' + text);
+            }, tr(short) + ': ' + tr(text));
         };
 
         return h('div', {
@@ -243,14 +248,14 @@ export async function openCustDev(host, onClose) {
                     fontSize: '11px', fontWeight: 700,
                 },
             }, r.mrn) : null,
-            line('Оплачено', fmtSum(r.paid_amount) + ' сум'),
-            line('Врач', (r.doctor_name || '—') + (r.doctor_more ? ' и др.' : '')),
-            line('Касса', (r.cashier_name || '—') + (r.cashier_more ? ' и др.' : '')),
-            line('Регистратура', (r.registrar_name || '—') + (r.registrar_more ? ' и др.' : '')),
+            line('Оплачено', fmt('{n} сум', { n: fmtSum(r.paid_amount) })),
+            line('Врач', (r.doctor_name || '—') + (r.doctor_more ? ' ' + tr('и др.') : '')),
+            line('Касса', (r.cashier_name || '—') + (r.cashier_more ? ' ' + tr('и др.') : '')),
+            line('Регистратура', (r.registrar_name || '—') + (r.registrar_more ? ' ' + tr('и др.') : '')),
             h('div', { style: { display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '7px' } },
                 ...RATES.map(([f, short]) => rateChip(f, short))),
             r.comment ? line('', h('em', null, r.comment), true) : null,
-            r.called_by_name ? line('', 'звонил: ' + r.called_by_name, true) : null,
+            r.called_by_name ? line('', fmt('звонил: {name}', { name: r.called_by_name }), true) : null,
         );
     }
 
@@ -287,10 +292,10 @@ export async function openCustDev(host, onClose) {
             save.disabled = !(answered && meaningful);
             save.style.opacity = save.disabled ? '0.55' : '1';
             save.style.cursor = save.disabled ? 'default' : 'pointer';
-            hint.textContent = !answered
+            hint.textContent = tr(!answered
                 ? 'Оцените все три пункта — или отметьте «Не применимо».'
                 : (meaningful ? 'Колонка выберется сама по ответам.'
-                              : 'Хотя бы одну службу нужно оценить по существу.');
+                              : 'Хотя бы одну службу нужно оценить по существу.'));
         }
 
         const VERDICT_BTNS = [
@@ -334,7 +339,7 @@ export async function openCustDev(host, onClose) {
         (async () => {
             let list;
             try { list = await rpc('custdev_services', { patient_id: r.patient_id, paid_day: r.paid_day }); }
-            catch (e) { clear(servicesEl); servicesEl.appendChild(h('span', null, 'Не удалось загрузить услуги: ' + e.message)); return; }
+            catch (e) { clear(servicesEl); servicesEl.appendChild(h('span', null, fmt('Не удалось загрузить услуги: {e}', { e: e.message }))); return; }
             clear(servicesEl);
             if (!list.length) { servicesEl.appendChild(h('span', null, 'Позиции чека не найдены.')); return; }
             servicesEl.className = '';
@@ -347,12 +352,12 @@ export async function openCustDev(host, onClose) {
                 },
                     h('div', { style: { minWidth: 0, flex: '1 1 auto' } },
                         h('div', { style: { fontSize: '12.5px', overflowWrap: 'anywhere' } },
-                            (it.name || 'Услуга') + (Number(it.qty) > 1 ? ' × ' + it.qty : '')),
+                            (it.name || tr('Услуга')) + (Number(it.qty) > 1 ? ' × ' + it.qty : '')),
                         // Исполнитель у КАЖДОЙ строки: именно его оценку и
                         // спрашивают, а на карточке врач показан один.
                         h('div', { class: 'muted', style: { fontSize: '11.5px' } }, it.doctor_name || 'без врача')),
                     h('div', { class: 'num', style: { whiteSpace: 'nowrap', fontWeight: 600, fontSize: '12.5px' } },
-                        fmtSum(it.total) + ' сум')));
+                        fmt('{n} сум', { n: fmtSum(it.total) }))));
             }
         })();
 
@@ -371,10 +376,10 @@ export async function openCustDev(host, onClose) {
                 // Счётчики колонок считаются из строк, поэтому достаточно
                 // перерисовать доску — ходить на сервер заново незачем.
                 paintBody();
-                toast(okText, 'ok');
+                toast(tr(okText), 'ok');
                 close();
             } catch (e) {
-                toast(e.message, 'fail');
+                toast(tr(e.message), 'fail');
                 syncSave();
             }
         }
@@ -403,8 +408,9 @@ export async function openCustDev(host, onClose) {
                 h('div', { style: { minWidth: 0 } },
                     h('h2', { style: { margin: 0 } }, Icon('Phone', { size: 15 }), ' ', r.patient_name || 'Пациент'),
                     h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '2px' } },
-                        'Визит ' + fmtDay(r.paid_day) + ' · ' + (r.phone || 'телефон не указан')
-                        + ' · ' + fmtSum(r.paid_amount) + ' сум')),
+                        fmt('Визит {day} · {phone} · {sum} сум', {
+                            day: fmtDay(r.paid_day), phone: r.phone || tr('телефон не указан'), sum: fmtSum(r.paid_amount),
+                        }))),
                 h('button', { class: 'modal-close', onclick: close }, '×')),
             h('div', { class: 'modal-body' },
                 h('div', { class: 'field' }, h('label', null, 'Что оплачено'), servicesEl),
@@ -437,7 +443,7 @@ export async function openCustDev(host, onClose) {
             const vals = rows.map((r) => r[field]).filter((v) => v === 'yes' || v === 'no');
             if (!vals.length) return '—';
             const yes = vals.filter((v) => v === 'yes').length;
-            return Math.round(yes / vals.length * 100) + '% (' + yes + ' из ' + vals.length + ')';
+            return fmt('{pct}% ({yes} из {n})', { pct: Math.round(yes / vals.length * 100), yes, n: vals.length });
         };
         const row = (label, value) => h('div', {
             style: { display: 'flex', gap: '10px', padding: '6px 0', borderBottom: '1px solid var(--ink-100)' },
@@ -465,18 +471,19 @@ export async function openCustDev(host, onClose) {
 
     async function exportExcel() {
         const rows = visible();
-        if (!rows.length) { toast('Нечего выгружать.', 'fail'); return; }
+        if (!rows.length) { toast(tr('Нечего выгружать.'), 'fail'); return; }
         try {
             const XLSX = await import('../../vendor/xlsx-0.20.3.mjs');
             const label = Object.fromEntries(COLUMNS.map(([k, l]) => [k, l]));
             const columns = ['Дата оплаты', 'Пациент', 'МРН', 'Телефон', 'Оплачено', 'Врач', 'Касса',
                              'Регистратура', 'Результат', 'Регистратура (оценка)', 'Касса (оценка)',
                              'Врач (оценка)', 'Комментарий', 'Кто звонил'];
-            const aoa = [columns, ...rows.map((r) => [
+            // EASYMED_REVIEW crm-marketing-medreps-8 — шапка, колонка и оценки — на языке экрана.
+            const aoa = [columns.map((c) => tr(c)), ...rows.map((r) => [
                 fmtDay(r.paid_day), r.patient_name || '', r.mrn || '', r.phone || '',
                 Number(r.paid_amount) || 0, r.doctor_name || '', r.cashier_name || '', r.registrar_name || '',
-                label[r.status] || r.status,
-                VERDICT_RU[r.rate_registry] || '', VERDICT_RU[r.rate_cashier] || '', VERDICT_RU[r.rate_doctor] || '',
+                tr(label[r.status] || r.status),
+                tr(VERDICT_RU[r.rate_registry] || ''), tr(VERDICT_RU[r.rate_cashier] || ''), tr(VERDICT_RU[r.rate_doctor] || ''),
                 r.comment || '', r.called_by_name || '',
             ])];
             const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -484,9 +491,9 @@ export async function openCustDev(host, onClose) {
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'CustDev');
             XLSX.writeFile(wb, 'custdev.xlsx');
-            toast('Файл скачан', 'ok');
+            toast(tr('Файл скачан'), 'ok');
         } catch (e) {
-            toast('Не удалось сформировать файл: ' + ((e && e.message) || e), 'fail');
+            toast(fmt('Не удалось сформировать файл: {e}', { e: (e && e.message) || e }), 'fail');
         }
     }
 }

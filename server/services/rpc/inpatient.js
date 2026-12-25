@@ -241,6 +241,9 @@ export function admitPatient(db, args, user) {
       assertTransition('admission', pending.status, 'active');
       // Details supplied at the desk win; anything omitted keeps what the
       // referring doctor filed.
+      // EASYMED_REVIEW clinical-inpatient-7 — who pays is decided at the desk
+      // (the doctor's request carries no payer). Only the INSERT below stored
+      // it, so a covered stay that began as a request was billed to the patient.
       db.prepare(`
         UPDATE admissions
            SET bed_id = ?, ward_id = ?, status = 'active',
@@ -249,11 +252,12 @@ export function admitPatient(db, args, user) {
                pathway = CASE WHEN ? = 1 THEN ? ELSE pathway END,
                chief_complaint = CASE WHEN ? <> '' THEN ? ELSE chief_complaint END,
                admission_diagnosis = CASE WHEN ? <> '' THEN ? ELSE admission_diagnosis END,
-               whole_ward = ?
+               whole_ward = ?,
+               payer_id = ?
          WHERE id = ? AND status = 'requested'
       `).run(bedId, bed.ward_id, doctorId, pathwayGiven ? 1 : 0, pathway,
              chiefComplaint, chiefComplaint, admissionDiagnosis, admissionDiagnosis,
-             wholeWard ? 1 : 0, pending.id);
+             wholeWard ? 1 : 0, payerId, pending.id);
       admissionId = pending.id;
     } else {
       const info = db.prepare(`
@@ -300,13 +304,6 @@ export function dischargePatient(db, args, user) {
   if (typeof rawDiscount !== 'number' || !Number.isFinite(rawDiscount) || rawDiscount < 0 || rawDiscount > 100) {
     throw new RpcError('discount_percent must be a finite number between 0 and 100.', 400);
   }
-  // The role gate bites only when APPLYING a new discount here. A percent
-  // already stored on the admission was authorised by an admin/cashier when it
-  // was saved, so a nurse or registrar may still discharge the patient at it —
-  // they just cannot introduce one at the door.
-  if (rawDiscount > 0 && !DISCOUNT_ROLES.includes(user.role)) {
-    throw new RpcError('Only an admin or cashier may apply an accommodation discount.', 403);
-  }
 
   const run = db.transaction(() => {
     const admission = db.prepare('SELECT * FROM admissions WHERE id = ?').get(admissionId);
@@ -323,9 +320,18 @@ export function dischargePatient(db, args, user) {
     // re-clamped to [0,100] so a hand-edited row can never produce a negative
     // net or a charge above gross.
     const storedPct = Number(admission.accommodation_discount_percent);
-    const discountPct = overridden
-      ? rawDiscount
-      : (Number.isFinite(storedPct) ? Math.min(100, Math.max(0, storedPct)) : 0);
+    const storedClamped = Number.isFinite(storedPct) ? Math.min(100, Math.max(0, storedPct)) : 0;
+    // The role gate bites only when APPLYING a new discount here. A percent
+    // already stored on the admission was authorised by an admin/cashier when it
+    // was saved, so a nurse or registrar may still discharge the patient at it —
+    // they just cannot introduce one at the door.
+    // EASYMED_REVIEW clinical-inpatient-9 — "the stored percent sent back" is not
+    // a new discount (the bed card used to send it on every discharge, and every
+    // nurse got 403 once a discount was saved), and extra roles count.
+    if (overridden && rawDiscount > 0 && rawDiscount !== storedClamped && !hasAnyRole(user, DISCOUNT_ROLES)) {
+      throw new RpcError('Only an admin or cashier may apply an accommodation discount.', 403);
+    }
+    const discountPct = overridden ? rawDiscount : storedClamped;
 
     const ward = admission.ward_id ? db.prepare('SELECT * FROM wards WHERE id = ?').get(admission.ward_id) : null;
     const bed = admission.bed_id ? db.prepare('SELECT * FROM beds WHERE id = ?').get(admission.bed_id) : null;
@@ -376,11 +382,15 @@ export function dischargePatient(db, args, user) {
     // charge_amount пишем то, что ДЕЙСТВИТЕЛЬНО внесено к оплате, а не то, что
     // могло бы набежать, — иначе карточка утверждала бы «начислено», когда не
     // начислено ничего.
+    //
+    // EASYMED_REVIEW clinical-inpatient-2 — внесённое это ВСЕ строки проживания.
+    // Здесь брали одну, первую попавшуюся (LIMIT 1 без порядка), и при посуточных
+    // счетах (три дня по 100 000) в карточке оставалось 100 000 вместо 300 000.
     const invoiceId = null;
     const billedRow = db.prepare(
-      "SELECT total FROM admission_services WHERE admission_id = ? AND notes LIKE 'ACCOMMODATION%' LIMIT 1"
+      "SELECT COALESCE(SUM(total), 0) total FROM admission_services WHERE admission_id = ? AND notes LIKE 'ACCOMMODATION%'"
     ).get(admissionId);
-    const billedNet = billedRow ? round2(billedRow.total) : 0;
+    const billedNet = round2(billedRow.total);
 
     db.prepare(`
       UPDATE admissions
@@ -480,6 +490,25 @@ export function transferAdmission(db, args, user) {
     if (toBed.id === adm.bed_id) throw new RpcError('пациент уже на этой койке.', 400);
     if (toBed.status !== 'free' || db.prepare("SELECT 1 FROM admissions WHERE bed_id=? AND status='active'").get(toBedId)) {
       throw new RpcError('койка занята или недоступна.', 400);
+    }
+    // EASYMED_REVIEW clinical-inpatient-10 — WHOLE_WARD_V1 holds for a transfer
+    // exactly as for admit, leaving out the stay that is moving. Without it a
+    // second patient was moved into a ward sold whole, and a whole-ward patient
+    // moved into a shared ward got rate 0 there and locked it for everyone.
+    const wardMates = db.prepare(
+      "SELECT whole_ward FROM admissions WHERE ward_id = ? AND status = 'active' AND id <> ?").all(toBed.ward_id, admissionId);
+    if (wardMates.some((a) => a.whole_ward === 1)) {
+      throw new RpcError('Палата занята целиком — положить сюда второго нельзя.', 400);
+    }
+    if (adm.whole_ward === 1 && toBed.ward_id !== adm.ward_id) {
+      if (wardMates.length) {
+        throw new RpcError('Палата не свободна: в ней уже лежат. Занять её целиком нельзя.', 400);
+      }
+      const toWard = db.prepare('SELECT * FROM wards WHERE id = ?').get(toBed.ward_id);
+      if (!wardHasWholePrice(toWard)) {
+        throw new RpcError(
+          'У палаты не задана цена «за всю палату» — укажите её в настройках палаты.', 400);
+      }
     }
 
     const fromBedId = adm.bed_id, fromWardId = adm.ward_id;

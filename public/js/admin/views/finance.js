@@ -2,7 +2,7 @@
 // финансиста. Открывает его hasFinRole (permissions.js), а не строка роли. На
 // шаге 1 одна вкладка — «Курс доллара», то же окно, что кнопка в шапке кассы.
 import { h, Icon, clear, PageHead } from '../ui.js';
-import { renderFxPanel } from './fx-window.js?v=fxw1';   // тот же адрес, что у кассы: один модуль, не два
+import { renderFxPanel } from './fx-window.js?v=fin2';   // тот же адрес, что у кассы: один модуль, не два
 import { renderFinOps, renderFinBalances, renderFinCategories } from './finance-ops.js?v=fin2';   // FIN_LEDGER_V1
 import { renderFinShifts } from './finance-shifts.js?v=fin2';   // FIN_SHIFT_V1 — «Сверка смен»
 import { renderPayroll } from './finance-payroll.js?v=fin2';   // PAYROLL_V1 — вкладка «Зарплата»

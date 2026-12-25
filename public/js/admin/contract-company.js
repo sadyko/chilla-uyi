@@ -10,7 +10,7 @@
 // Не удалось прочитать — договор всё равно печатается: реквизиты остаются
 // линиями для руки (shared/contract-print.js).
 import { supabase } from '../supabase.js';
-import { COMPANY_COLUMNS } from '../shared/contract-print.js';
+import { COMPANY_COLUMNS } from '../shared/contract-print.js?v=fin2';
 
 /** @returns {Promise<object>} строка doc_settings с колонками COMPANY_COLUMNS или {} */
 export async function loadContractCompany() {

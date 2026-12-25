@@ -20,7 +20,7 @@ import { openDb } from '../connection.js';
 import { migrate } from '../migrate.js';
 import { finStartSet, finBalances } from '../../services/rpc/finance.js';
 import { finShiftsList, finShiftGet, finShiftReconcile } from '../../services/rpc/finance-shifts.js';
-import { payrollFill, payrollMonthGet, payrollPayoutCreate } from '../../services/rpc/payroll.js';
+import { payrollFill, payrollMonthGet, payrollPayoutCreate, payrollTermsSet } from '../../services/rpc/payroll.js';
 import { finReport } from '../../services/rpc/finance-reports.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -266,4 +266,41 @@ test('115 → 118 одним запуском: данные 1.2.0 не трон�
   const sr = finReport(db, { kind: 'shifts', from: day('-2 day'), to: today }, FIN);
   assert.deepEqual(sr.rows.map((r) => r[0]).sort(), ['№ ' + y, '№ ' + t].sort());
   db.close();
+});
+
+// Откат на 1.2.0 и оклад в долларах. users.salary_currency (116) 1.2.0 не знает: она
+// показывает $500 как «Оклад (сум) 500» и правит только salary_fixed, а валюта остаётся
+// USD — по возвращении правленое число платится в долларах. 1.2.0 уже выпущена, кодом
+// это не закрыть, поэтому правило для людей — в docs/RELEASING.md §3, рядом с заметкой
+// о переносе денег смены (M2). Тест держит и сам факт, и это правило.
+test('откат на 1.2.0 с окладом в $: 1.2.0 правит только сумму, валюта остаётся USD — RELEASING.md об этом предупреждает', () => {
+  const db = migrateOnly(openDb(':memory:'), (x) => x <= '118_payroll_log.sql');
+  const month = db.prepare("SELECT strftime('%Y-%m', 'now', 'localtime') m").get().m;
+  db.prepare("INSERT INTO users (id, username, password_hash, full_name, role) VALUES (1,'boss','x','Админ Тестов','admin'), (2,'fin','x','Финансист Тестов','finance')").run();
+  const emp = addUser120(db, { username: 'n.usd', password_hash: 'h', full_name: 'Долларов Тест', role: 'nurse',
+    salary_type: 'fixed', salary_fixed: 0, salary_percent: 0, staff_type: 'nurse', is_doctor: 0 });
+
+  // 1.3.0: финансы ставят оклад $500.
+  payrollTermsSet(db, { employee_id: emp, salary_currency: 'USD', salary_fixed: 500 }, FIN);
+  // Откат на 1.2.0: администратор «исправляет» «Оклад (сум) 500» на 6 300 000 — её же UPDATE.
+  db.prepare(V120.userUpdate).run(null, 6300000, emp);
+  assert.deepEqual(db.prepare('SELECT salary_fixed, salary_currency FROM users WHERE id = ?').get(emp),
+    { salary_fixed: 6300000, salary_currency: 'USD' }, '1.2.0 валюту оклада не трогает');
+  // Снова 1.3.x: «Заполнить» начисляет правленое число в долларах.
+  payrollFill(db, { month }, FIN);
+  const line = payrollMonthGet(db, { month }, FIN).lines.find((l) => l.employee_id === emp);
+  assert.deepEqual([line.currency, line.fixed_amount, line.owed], ['USD', 6300000, 6300000]);
+  db.close();
+
+  // Правило — в заметках об откате 1.3.0 (RELEASING.md §3, рядом с M2).
+  const doc = fs.readFileSync(path.join(DIR, '..', '..', '..', 'docs', 'RELEASING.md'), 'utf8');
+  const from = doc.indexOf('**Back from 1.2.0 to 1.3.0');
+  const to = doc.indexOf('So every migration must leave the database usable', from);
+  assert.ok(from >= 0 && to > from, 'RELEASING.md §3: заметки об откате 1.3.0 на месте');
+  const notes = doc.slice(from, to).replace(/\s+/g, ' ');
+  assert.match(notes, /Сверка смен/, 'заметка о переносе (M2) — там же');
+  for (const must of ['«Оклад (сум)', 'UZS / month', 'stays in dollars', 'do not change оклады',
+    '«Финансы → Зарплата → Условия»', '«Валюта оклада»', '«Подтвердить месяц»']) {
+    assert.ok(notes.includes(must), 'RELEASING.md, откат 1.3.0, оклад в $: нет «' + must + '»');
+  }
 });

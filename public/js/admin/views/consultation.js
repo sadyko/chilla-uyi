@@ -15,8 +15,8 @@
 import { supabase } from '../../supabase.js';
 import { h, Icon, PageHead, toast, clear, avColor, initials, fmtDateTime } from '../ui.js';
 import { scopedDoctorId, scopedProviderId } from '../permissions.js';   // ADMIN_DOCTOR_V2 / SERVICE_SCOPE_V1
-import { openAdmissionRegistrarModal } from './admission-modal.js?v=aug17e';   // INPATIENT_TAB_V1
-import { currentUser, loadPatientById } from '../data.js';
+import { openAdmissionRegistrarModal } from './admission-modal.js?v=fin2';   // INPATIENT_TAB_V1
+import { currentUser, loadPatientById } from '../data.js?v=fin2';
 // REFERRAL_DEFAULT_REWARD_V1 — расчёт вознаграждения за направление: это
 // деньги, поэтому он живёт в shared/ и покрыт тестами.
 import { commissionFor } from '../../shared/referral-reward.js?v=rr2';
@@ -114,6 +114,10 @@ async function loadServices() {
     // SERVICE_SCOPE_V3 — the cabinet shows ONLY services assigned to a specific performer;
     // unassigned services (doctor_id null) don't belong to any doctor's cabinet.
     query = query.not('doctor_id', 'is', null);
+    // EASYMED_REVIEW doctor-workspace-5 — a product dispensed during the visit is its own
+    // visit_services line carrying the doctor's doctor_id; it is not a patient to see.
+    // Without this it stood in the queue as a second row of the same patient (service «—»).
+    query = query.is('clinic_item_id', null);
     if (docId) query = query.eq('doctor_id', docId);
     const { data, error } = await query
         .order('created_at', { ascending: false })
@@ -272,20 +276,23 @@ function paint() {
 // ---------------------------------------------------------------------------
 async function loadInpatients() {
     const cid = (window.CLINIC && window.CLINIC.id) || null;
+    // EASYMED_REVIEW doctor-workspace-7 — лечащий врач поступления — admissions.doctor_id
+    // (attending_doctor_id нет), связи — beds(code) и patients(full_name, mrn), как их
+    // разрешает /api/db. Прежний запрос всегда отвечал 400, и вкладка была пуста.
     let q = supabase.from('admissions')
         .select(`
             id, admission_no, status, admission_diagnosis, admitted_at,
-            patient_id, attending_doctor_id, ward_id, bed_id,
-            patients(full_name, last_name, first_name, mrn, phone),
+            patient_id, doctor_id, ward_id, bed_id,
+            patients(full_name, mrn),
             wards(name),
-            beds!admissions_bed_id_fkey(code)
+            beds(code)
         `)
         .eq('status', 'active')
         .order('admitted_at', { ascending: false })
         .limit(200);
     if (cid) q = q.eq('company_id', cid);
     const docId = scopedDoctorId();
-    if (docId) q = q.eq('attending_doctor_id', docId);
+    if (docId) q = q.eq('doctor_id', docId);
     const { data, error } = await q;
     if (error) { console.warn('[inpatients]', error.message); state.inpt.rows = []; }
     else state.inpt.rows = data || [];

@@ -97,6 +97,35 @@ test('фильтр по датам визита сужает аудиторию'
   db.close();
 });
 
+// EASYMED_REVIEW telegram-5 — визиты хранятся МЕТКОЙ ВРЕМЕНИ в UTC
+// (toISOString), а поля «с … по …» дают местные дни. Сравнение строк
+// visit_date BETWEEN '…-20' AND '…-20' не находило визит 20-го в 11:30 вовсе:
+// '2026-12-20T06:30:00.000Z' > '2026-12-20'. Последний день диапазона выпадал
+// всегда, а визит до 05:00 по Ташкенту считался вчерашним.
+const isoAtLocal = (y, m, d, hh, mm = 0) => new Date(y, m - 1, d, hh, mm).toISOString();
+
+test('«Приходил» с сегодня по сегодня находит сегодняшний визит', () => {
+  const { db, a } = seed();
+  db.prepare('INSERT INTO visits (patient_id, visit_date) VALUES (?, ?)').run(a, isoAtLocal(2026, 12, 20, 11, 30));
+
+  const ids = (f) => resolveAudience(db, f).map((x) => x.link.chat_id);
+  assert.deepEqual(ids({ visited_from: '2026-12-20', visited_to: '2026-12-20' }), ['100'], 'день = день визита');
+  assert.deepEqual(ids({ visited_from: '2026-12-01', visited_to: '2026-12-20' }), ['100'], 'последний день диапазона входит');
+  assert.deepEqual(ids({ visited_to: '2026-12-20' }), ['100'], 'только «по»');
+  assert.deepEqual(ids({ visited_from: '2026-12-21' }), [], 'после визита — никого');
+  db.close();
+});
+
+test('визит до 05:00 по местному времени — это его местный день, а не вчерашний', () => {
+  const { db, a } = seed();
+  db.prepare('INSERT INTO visits (patient_id, visit_date) VALUES (?, ?)').run(a, isoAtLocal(2026, 12, 20, 3, 0));
+
+  const ids = (f) => resolveAudience(db, f).map((x) => x.link.chat_id);
+  assert.deepEqual(ids({ visited_from: '2026-12-20', visited_to: '2026-12-20' }), ['100']);
+  assert.deepEqual(ids({ visited_from: '2026-12-19', visited_to: '2026-12-19' }), [], 'накануне его не было');
+  db.close();
+});
+
 test('узбекский текст уходит тем же сообщением', () => {
   assert.equal(composeText('Привет', 'Salom'), 'Привет\n\nSalom');
   assert.equal(composeText('Привет', ''), 'Привет');
@@ -195,5 +224,29 @@ test('охват считается от недавних пациентов, а
   assert.equal(s.recent_connected, 1);
   assert.equal(s.coverage_pct, 100);
   assert.equal(s.chats_active, 2);
+  db.close();
+});
+
+// EASYMED_REVIEW telegram-6 — «Только с неоплаченным счётом» — это долг самого
+// пациента, тот же, что видит касса: payer_id IS NULL и статус из
+// OUTSTANDING_STATUSES. Счёт плательщика (ФМС, страховая, организация) в кассе
+// не оплачивается никогда и висит 'unpaid' с оплатой 0, а возвращённый
+// (refunded) — не долг. Своё правило рассылки слало напоминание о долге
+// пациентам госпрограммы, у которых касса долга не видит.
+test('счёт плательщика и возвращённый счёт долгом пациента не считаются', () => {
+  const { db, a, b } = seed();
+  const gov = db.prepare("INSERT INTO payers (name, kind) VALUES ('Госпрограмма', 'government')").run().lastInsertRowid;
+  db.prepare("INSERT INTO invoices (patient_id, payer_id, total_amount, paid_amount, status) VALUES (?, ?, 500000, 0, 'unpaid')").run(a, gov);
+  db.prepare("INSERT INTO invoices (patient_id, total_amount, paid_amount, status) VALUES (?, 80000, 0, 'refunded')").run(b);
+  assert.deepEqual(resolveAudience(db, { unpaid: true }).map((x) => x.link.chat_id), [],
+    'касса долга не видит — рассылка о долге не уходит');
+  db.close();
+});
+
+test('свой частично оплаченный счёт и счёт «в долг» — это долг', () => {
+  const { db, a, b } = seed();
+  db.prepare("INSERT INTO invoices (patient_id, total_amount, paid_amount, status) VALUES (?, 100000, 40000, 'partial')").run(a);
+  db.prepare("INSERT INTO invoices (patient_id, total_amount, paid_amount, status) VALUES (?, 70000, 0, 'debt')").run(b);
+  assert.deepEqual(resolveAudience(db, { unpaid: true }).map((x) => x.link.chat_id), ['100', '200']);
   db.close();
 });

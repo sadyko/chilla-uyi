@@ -21,9 +21,9 @@
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, field, checkField } from '../ui.js';
 import { getLang, tr } from '../i18n.js';
-import { phoneInput } from '../phone-input.js?v=ph1';
+import { phoneInput } from '../phone-input.js?v=fin2';
 import { NAV_MODULES } from '../permissions.js';   // ROLE_KEYS_V2 — one source of truth for grantable modules
-import { importExportButtons } from './section-import-export.js?v=aug17e';   // SETTINGS_IMPORT_EXPORT_V1
+import { importExportButtons } from './section-import-export.js?v=fin2';   // SETTINGS_IMPORT_EXPORT_V1
 import { mergeSuggestions, normalizeFreeText } from './suggest-merge.js';   // REFERRAL_SOURCE_SPECIALTY_V1
 import { readFolded, writeFolded, toggleFolded, isFolded } from './settings-fold.js';   // SETTINGS_FOLD_V1
 import { versionLine } from '../app-version.js?v=fin2';   // APP_VERSION_V1 — «Версия X» наверху у администратора
@@ -233,7 +233,7 @@ const itemAllowed = (it) => !it.adminOnly || isAdminUser();
 function sectionsLabel(n) {
     const lang = getLang();
     if (lang === 'en') return n + (n === 1 ? ' section' : ' sections');
-    if (lang === 'uz') return n + " bo'lim";
+    if (lang === 'uz') return n + ' boʻlim';   // ʻ (U+02BB), not a straight apostrophe
     const d10 = n % 10, d100 = n % 100;
     const word = (d10 === 1 && d100 !== 11) ? 'раздел'
         : (d10 >= 2 && d10 <= 4 && (d100 < 12 || d100 > 14)) ? 'раздела'

@@ -111,7 +111,8 @@ test('герой: цена — крупное число отдельно от �
     // uz — то же число, своё слово «от» и своя валюта (price.from/price.currency).
     const uz = heroHtml(await homeHtml(base, 'uz'));
     assert.match(uz, /hero__price-amount">19\u00A0999\u00A0000</);
-    assert.match(uz, /hero__price-currency">so&#39;m</);
+    // EASYMED_REVIEW public-site-4 — oʻ/gʻ пишутся через ʻ (U+02BB).
+    assert.match(uz, /hero__price-currency">soʻm</);
 
     // Галочка «от» снята — остаётся число с валютой.
     setHero(db, { price: { from: false, amount: 19999000 } });

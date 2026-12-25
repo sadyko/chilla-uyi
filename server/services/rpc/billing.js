@@ -12,6 +12,7 @@ import { markVisitArrived } from '../domain/visit-arrival.js';   // VISIT_ARRIVE
 import { releaseReservationsOnPayment } from '../domain/reservation-release.js';   // RESERVED_PAID_IS_ARRIVAL_V1
 import { issueQueueNumbers } from './queue.js';
 import { parseRate, parseUsd, usdValue, splitDollarTender, leftoverForced } from '../../../public/js/shared/fx.js';   // USD_PAY_V1
+import { isAccommodationLine, ACCOMMODATION_LABEL } from '../../../public/js/shared/accommodation-line.js';   // EASYMED_REVIEW clinical-inpatient-1
 import { receiveDollarDeposit, depositBalance } from './deposits.js';   // USD_PAY_V1
 
 export class RpcError extends Error {
@@ -50,12 +51,29 @@ function isPositiveInt(v) {
   return Number.isInteger(v) && v > 0;
 }
 
+// DEP_REFUND_STATUS_V1 — счёт депозита (DEP-…) — документ денег, которые касса уже
+// взяла (accept_deposit, cash_deposit, остаток долларов). Оплачивать его второй раз
+// нечего: деньги, принятые по нему кассой, считались бы выручкой, а баланс депозита
+// не вырос бы. Старые версии после возврата оставляли такой счёт 'unpaid'/'partial',
+// и он висел в «Приёме оплат» как долг — поэтому отказ по самой связи с депозитом,
+// а не по статусу.
+const DEPOSIT_INVOICE_NOT_PAYABLE =
+  'Это счёт депозита — оплату по нему не принимают. Депозит вносят через «Внести» → «Депозит пациента».';
+function refuseDepositInvoice(db, invoiceId) {
+  if (db.prepare('SELECT 1 FROM patient_deposits WHERE invoice_id = ? LIMIT 1').get(invoiceId)) {
+    throw new RpcError(DEPOSIT_INVOICE_NOT_PAYABLE, 400);
+  }
+}
+
 // INV-<2-digit year>-<5-digit seq>, seq scoped to the current year via a
 // dedicated per-year counter table (invoice_counters). This is monotonic
 // even if invoices are later deleted or a number is otherwise skipped —
 // unlike COUNT(*)+1, which would reuse a number after a deletion.
+//
+// DOC_NUMBER_LOCAL_YEAR_V1 — год КЛИНИКИ ('localtime', как в domain/day.js), а не
+// UTC: иначе с 00:00 до 05:00 1 января (UTC+5) счёт получал прошлогодний INV-ГГ.
 export function nextInvoiceNumber(db) {
-  const year4 = db.prepare("SELECT strftime('%Y','now') AS y").get().y; // e.g. '2026'
+  const year4 = db.prepare("SELECT strftime('%Y','now','localtime') AS y").get().y; // e.g. '2026'
   const yy = year4.slice(-2);
   db.prepare('INSERT INTO invoice_counters (year, next_seq) VALUES (?, 1) ON CONFLICT(year) DO NOTHING').run(year4);
   const seq = db.prepare('SELECT next_seq FROM invoice_counters WHERE year = ?').get(year4).next_seq;
@@ -329,6 +347,7 @@ export function recordPayment(db, args, user) {
     if (invoice.status === 'void' || invoice.status === 'refunded') {
       throw new RpcError(`invoice is ${invoice.status}.`, 400);
     }
+    refuseDepositInvoice(db, invoiceId);   // DEP_REFUND_STATUS_V1
 
     const balance = round2(invoice.total_amount - invoice.paid_amount);
     if (balance <= 0) {
@@ -481,6 +500,7 @@ export function recordPaymentSplit(db, args, user) {
     if (invoice.status === 'void' || invoice.status === 'refunded') {
       throw new RpcError(`invoice is ${invoice.status}.`, 400);
     }
+    refuseDepositInvoice(db, invoiceId);   // DEP_REFUND_STATUS_V1
     const balance = round2(invoice.total_amount - invoice.paid_amount);
     if (balance <= 0) throw new RpcError('invoice already paid (balance due is 0).', 400);
     if (hasExpected && Math.abs(balance - expectedBalance) >= 0.01) {
@@ -672,6 +692,31 @@ export function markInvoiceDebt(db, args, user) {
 // не трогаются никем, независимо от роли.
 const REMOVE_SERVICE_ROLES = ['admin', 'registrar', 'cashier'];
 
+// UNPAID_RECOMPUTE_V1 — «Убрать» / «Заменить» пересчитали неоплаченный счёт.
+// Итог упал до нуля (скидка покрыла оставшееся) — платить нечего, и это тот же
+// случай, что новый счёт на ноль в create_invoice_for_visit (FREE_SERVICE_V1):
+// счёт закрыт, строки в очереди, пациент пришёл. Иначе счёт оставался 'unpaid'
+// на ноль: record_payment и mark_invoice_debt отказывают («balance due is 0»),
+// «Приём оплат» его не показывает (total_amount > 0), а оставшиеся услуги вечно
+// «ожидают оплату». Вызывается внутри транзакции вызывающего.
+function settleIfNothingDue(db, invoiceId) {
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+  const status = invoiceStatusFor(inv.total_amount, inv.paid_amount, inv.status);
+  if (status !== 'paid') return inv;
+  db.prepare(`UPDATE invoices SET status = ?, paid_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`)
+    .run(status, invoiceId);
+  db.prepare(`
+    UPDATE visit_services
+    SET status = 'queued'
+    WHERE invoice_item_id IN (SELECT id FROM invoice_items WHERE invoice_id = ?)
+      AND status NOT IN ('in_progress', 'completed', 'reserved')
+  `).run(invoiceId);
+  // Приход — только если день визита наступил (как в create_invoice_for_visit).
+  const vday = db.prepare('SELECT substr(visit_date,1,10) d FROM visits WHERE id = ?').get(inv.visit_id || 0);
+  if (vday && vday.d && vday.d <= today(db)) crmArrived(db, inv);
+  return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+}
+
 export function removeUnpaidService(db, args, user) {
   requireRole(user, REMOVE_SERVICE_ROLES);
 
@@ -699,6 +744,19 @@ export function removeUnpaidService(db, args, user) {
       throw new RpcError('счёт уже ' + (inv.paid_amount > 0 ? 'оплачен (частично)' : inv.status) + ' — сначала отмените его в кассе.', 400);
     }
 
+    // UNPAID_PRODUCT_LINE_V1 — выданный товар списан со склада ещё при выдаче
+    // (dispense_item). Убирая строку, возвращаем его зеркально void_dispense
+    // (inventory.js) и void_invoice: plus on_hand и след 'void' в stock_movements —
+    // иначе товар пропадал бы бесследно: не в счёте, не на полке.
+    if (vs.clinic_item_id != null) {
+      db.prepare(`UPDATE products
+                     SET on_hand = on_hand + ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                   WHERE id = ?`).run(vs.quantity, vs.clinic_item_id);
+      db.prepare(`INSERT INTO stock_movements (product_id, kind, qty, reference_type, reference_id, created_by)
+                  VALUES (?, 'void', ?, 'visit', ?, ?)`)
+        .run(vs.clinic_item_id, vs.quantity, vs.id, user.id);
+    }
+
     db.prepare('DELETE FROM visit_services WHERE id = ?').run(vsId);
 
     let invoiceDeleted = false;
@@ -714,7 +772,7 @@ export function removeUnpaidService(db, args, user) {
         const discount = Math.min(round2(inv.discount_amount), subtotal);
         db.prepare('UPDATE invoices SET subtotal = ?, discount_amount = ?, total_amount = ? WHERE id = ?')
           .run(subtotal, discount, round2(subtotal - discount), inv.id);
-        invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(inv.id);
+        invoice = settleIfNothingDue(db, inv.id);   // UNPAID_RECOMPUTE_V1
       }
     }
     return { removed: true, invoice_deleted: invoiceDeleted, invoice };
@@ -724,7 +782,8 @@ export function removeUnpaidService(db, args, user) {
 }
 
 // SVC_CHANGE_V1 — замена услуги в строке визита, пока по счёту не было денег.
-// Строка получает новую услугу и цену из каталога; если строка уже в
+// Строка получает новую услугу и её цену (своя цена врача строки или каталог —
+// unitPriceFor, как при выставлении); если строка уже в
 // НЕОПЛАЧЕННОМ счёте — позиция счёта и итоги (subtotal/discount/total)
 // пересчитываются в той же транзакции. Оплаченный/частично оплаченный счёт
 // не трогаем — сначала возврат/отмена в кассе.
@@ -742,6 +801,12 @@ export function changeUnpaidService(db, args, user) {
     if (vs.status === 'in_progress' || vs.status === 'completed') {
       throw new RpcError('услуга уже оказывается/оказана — заменить нельзя.', 400);
     }
+    // UNPAID_PRODUCT_LINE_V1 — строка с выданным товаром: товар уже снят со склада.
+    // «Заменить» сделало бы из неё услугу с тем же clinic_item_id, а товар остался бы
+    // списанным. Путь здесь — «Убрать» (товар вернётся) и добавить услугу.
+    if (vs.clinic_item_id != null) {
+      throw new RpcError('Это товар со склада — его не заменяют услугой. Уберите строку (товар вернётся на склад) и добавьте услугу.', 400);
+    }
     const svc = db.prepare('SELECT * FROM services WHERE id = ? AND active = 1').get(newServiceId);
     if (!svc) throw new RpcError('новая услуга не найдена или неактивна.', 400);
 
@@ -754,21 +819,24 @@ export function changeUnpaidService(db, args, user) {
       throw new RpcError('счёт уже ' + (inv.paid_amount > 0 ? 'оплачен (частично)' : inv.status) + ' — сначала отмените его в кассе.', 400);
     }
 
+    // UNPAID_RECOMPUTE_V1 — цена та же, что дал бы create_invoice_for_visit: своя
+    // цена врача строки, если она есть, иначе каталог (DOCTOR_OWN_PRICE_V1).
+    const unit = unitPriceFor(db, { doctorId: vs.doctor_id, serviceId: newServiceId, catalogPrice: svc.price });
     const qty = vs.quantity || 1;
-    const lineTotal = round2(svc.price * qty);
+    const lineTotal = round2(unit * qty);
     db.prepare('UPDATE visit_services SET service_id = ?, unit_price = ?, total = ? WHERE id = ?')
-      .run(newServiceId, svc.price, lineTotal, vsId);
+      .run(newServiceId, unit, lineTotal, vsId);
 
     let invoice = null;
     if (item) {
       db.prepare('UPDATE invoice_items SET service_id = ?, description = ?, unit_price = ?, total = ? WHERE id = ?')
-        .run(newServiceId, svc.name || '', svc.price, lineTotal, item.id);
+        .run(newServiceId, svc.name || '', unit, lineTotal, item.id);
       const sub = db.prepare('SELECT COALESCE(SUM(total), 0) s FROM invoice_items WHERE invoice_id = ?').get(inv.id).s;
       const subtotal = round2(sub);
       const discount = Math.min(round2(inv.discount_amount), subtotal);
       db.prepare('UPDATE invoices SET subtotal = ?, discount_amount = ?, total_amount = ? WHERE id = ?')
         .run(subtotal, discount, round2(subtotal - discount), inv.id);
-      invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(inv.id);
+      invoice = settleIfNothingDue(db, inv.id);   // UNPAID_RECOMPUTE_V1
     }
 
     return { changed: true, line: db.prepare('SELECT * FROM visit_services WHERE id = ?').get(vsId), invoice };
@@ -906,7 +974,10 @@ export function refundPayment(db, args, user) {
     }
 
     const newPaid = round2(invoice.paid_amount - amt);
-    const status = invoiceStatusFor(invoice.total_amount, newPaid, invoice.status);
+    // DEP_REFUND_STATUS_V1 — счёт депозита после возврата (полного или частичного) —
+    // 'refunded', как и строка депозита выше и как refundDeposit. Общая лестница дала
+    // бы 'unpaid'/'partial', то есть долг на деньгах, которые пациенту уже отдали.
+    const status = dep ? 'refunded' : invoiceStatusFor(invoice.total_amount, newPaid, invoice.status);
     if (status === 'paid') {
       db.prepare('UPDATE invoices SET paid_amount = ?, status = ? WHERE id = ?').run(newPaid, status, invoice.id);
     } else {
@@ -981,6 +1052,16 @@ export function createInvoiceForAdmission(db, args, user) {
       }
       const qty = row.quantity;
       if (!(Number.isFinite(qty) && qty > 0)) throw new RpcError(`invalid quantity on admission_service ${row.id}`, 400);
+      // EASYMED_REVIEW clinical-inpatient-1 — строка проживания несёт итог СО
+      // СКИДКОЙ в total, а в unit_price — ставку палаты до скидки
+      // (bill_accommodation). Счёт считал её как unit_price × quantity, и
+      // скидка, о которой договорились на карточке, пропадала: «К оплате
+      // 600 000» превращалось в счёт на 1 200 000. Итог строки и есть цена.
+      if (isAccommodationLine(row)) {
+        const total = Number(row.total);
+        if (!(Number.isFinite(total) && total >= 0)) throw new RpcError(`invalid total on admission_service ${row.id}`, 400);
+        return { row, unit: round2(total / qty), qty, line: round2(total), name: ACCOMMODATION_LABEL };
+      }
       return { row, unit, qty, line: round2(unit * qty), name };
     });
 

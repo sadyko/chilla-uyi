@@ -129,3 +129,59 @@ test('кто правит закрытую колонку, тот её и чит
   }
   assert.deepEqual(bad, []);
 });
+
+// EASYMED_REVIEW clinical-inpatient-11 — стационар: те же правила. admission_health
+// (RPC) медицинские данные стационара этим ролям не отдаёт, а /api/db отдавал
+// жалобы и диагноз поступления, показатели (и лист наблюдения ребёнка),
+// назначения и журнал введения препаратов любой роли ЕРП.
+//   • patient_vitals, admission_prescriptions, med_administrations — 403;
+//   • admissions.chief_complaint / admission_diagnosis — null: строку поступления
+//     (койка, палата, статус) они читают, как и раньше.
+function seedInpatient() {
+  const s = seed();
+  const { db, pid } = s;
+  const wardId = db.prepare("INSERT INTO wards (name) VALUES ('Тестовая палата')").run().lastInsertRowid;
+  const bedId = db.prepare("INSERT INTO beds (code, ward_id, status) VALUES ('T-1', ?, 'occupied')").run(wardId).lastInsertRowid;
+  const admId = db.prepare(`INSERT INTO admissions (patient_id, bed_id, ward_id, status, chief_complaint, admission_diagnosis)
+      VALUES (?, ?, ?, 'active', 'выдуманная жалоба', 'выдуманный диагноз')`).run(pid, bedId, wardId).lastInsertRowid;
+  db.prepare("INSERT INTO patient_vitals (patient_id, temp_c, pulse_bpm) VALUES (?, 38.5, 150)").run(pid);
+  db.prepare("INSERT INTO admission_prescriptions (admission_id, patient_id, name, dose) VALUES (?, ?, 'Препарат Y', '500 мг')").run(admId, pid);
+  db.prepare("INSERT INTO med_administrations (admission_id, patient_id, med_name, dose) VALUES (?, ?, 'Препарат Y', '500 мг')").run(admId, pid);
+  return { ...s, admId, bedId };
+}
+
+test('стационар: склад, колл-центр, фонды — показатели, назначения и введения 403, жалоба и диагноз пустые', async (t) => {
+  const { db, cookies, admId, bedId } = seedInpatient();
+  const { server, base } = await start(db);
+  t.after(() => { server.close(); db.close(); });
+  for (const role of NON_MEDICAL) {
+    for (const [table, cols] of [['patient_vitals', 'temp_c, pulse_bpm'], ['admission_prescriptions', 'name, dose'], ['med_administrations', 'med_name, dose']]) {
+      const r = await q(base, cookies[role], sel(table, cols));
+      assert.equal(r.status, 403, `${role} → ${table}: ${JSON.stringify(r.json)}`);
+    }
+    let r = await q(base, cookies[role], sel('admissions', 'id, bed_id, status, chief_complaint, admission_diagnosis'));
+    assert.equal(r.status, 200, role + ': ' + JSON.stringify(r.json));
+    assert.deepEqual(r.json.data, [{ id: admId, bed_id: bedId, status: 'active', chief_complaint: null, admission_diagnosis: null }], role);
+    r = await q(base, cookies[role], sel('admissions', '*, patients(full_name)'));
+    assert.equal(r.status, 200, role + ' *: ' + JSON.stringify(r.json));
+    assert.equal(r.json.data[0].chief_complaint, null, role + ' *');
+    assert.equal(r.json.data[0].admission_diagnosis, null, role + ' *');
+    assert.equal(r.json.data[0].patients.full_name, 'Выдуманов Пациент');
+  }
+});
+
+test('стационар: медицинские роли и кассир читают всё, как раньше (табло коек кассира не ломается)', async (t) => {
+  const { db, cookies } = seedInpatient();
+  const { server, base } = await start(db);
+  t.after(() => { server.close(); db.close(); });
+  for (const role of MEDICAL) {
+    let r = await q(base, cookies[role], sel('admissions', 'chief_complaint, admission_diagnosis'));
+    assert.deepEqual(r.json.data, [{ chief_complaint: 'выдуманная жалоба', admission_diagnosis: 'выдуманный диагноз' }], role);
+    r = await q(base, cookies[role], sel('patient_vitals', 'temp_c, pulse_bpm'));
+    assert.deepEqual(r.json.data, [{ temp_c: 38.5, pulse_bpm: 150 }], role);
+    r = await q(base, cookies[role], sel('admission_prescriptions', 'name, dose'));
+    assert.deepEqual(r.json.data, [{ name: 'Препарат Y', dose: '500 мг' }], role);
+    r = await q(base, cookies[role], sel('med_administrations', 'med_name, dose'));
+    assert.deepEqual(r.json.data, [{ med_name: 'Препарат Y', dose: '500 мг' }], role);
+  }
+});

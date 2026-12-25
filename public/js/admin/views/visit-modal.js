@@ -8,15 +8,15 @@
 // so the caller (e.g. the calendar) can refresh.
 
 import { supabase } from '../../supabase.js';
-import { currentUser } from '../data.js';
+import { currentUser } from '../data.js?v=fin2';
 import { h, Icon, Tag, StatusTag, statusLabel, toast, clear } from '../ui.js';
 import { canDelete } from '../permissions.js';
-import { openServicePickerModal } from './service-picker-modal.js?v=aug17e';
-import { openItemPickerModal } from './item-picker-modal.js?v=billoptin1';   // DISPENSE_ITEM_V1
-import { creditCashbackOnPaid } from './cashback.js?v=cb1';
+import { openServicePickerModal } from './service-picker-modal.js?v=fin2';
+import { openItemPickerModal } from './item-picker-modal.js?v=fin2';   // DISPENSE_ITEM_V1
+import { creditCashbackOnPaid } from './cashback.js?v=fin2';
 import { openCancelInvoiceDialog, logInvoiceAction as _logInvoiceAction } from './invoice-actions.js?v=ia3';
 import { logPatientActivity } from './activity-log.js';
-import { printableSheet } from './doc-settings.js?v=sep04cut';   // must match every other importer (one module instance)
+import { printableSheet } from './doc-settings.js?v=fin2';   // must match every other importer (one module instance)
 
 let active = null;
 
@@ -181,6 +181,9 @@ export function openVisitModal({ visit, patient, doctor, service, onChange, onSt
 // Fetch the patient's registrar (created_by → full_name) and behaviour note so
 // the Details pane can show "Registered by …" and a caution banner. Tolerates a
 // DB where created_by / behavior_note (migration 025) aren't present yet.
+// EASYMED_REVIEW clinical-visits-queue-5 — locally behavior_note arrives with
+// migration 121 and the `created_by` embed is in the registry; before both, this
+// query always took the fallback below and the banner never showed.
 async function loadPatientMeta(state) {
     const pid = state.patient?.id;
     if (!pid) return;
@@ -400,7 +403,9 @@ function detailsForm(state) {
         },
             h('span', { style: { color: 'var(--warn-700)', flex: '0 0 auto', marginTop: '1px' } }, Icon('Warning', { size: 15 })),
             h('div', null,
-                h('div', { style: { fontSize: '12px', fontWeight: 700, color: 'var(--warn-700)', textTransform: 'uppercase', letterSpacing: '0.04em' } }, 'Behaviour caution'),
+                // EASYMED_REVIEW clinical-visits-queue-5 — подпись из словаря (ru/en/uz), как в
+                // форме регистрации; английская 'Behaviour caution' в словаре не значилась.
+                h('div', { style: { fontSize: '12px', fontWeight: 700, color: 'var(--warn-700)', textTransform: 'uppercase', letterSpacing: '0.04em' } }, 'Поведение / предупреждение'),
                 h('div', { style: { fontSize: '13px', color: 'var(--ink-800)', marginTop: '2px' } }, state.patientBehaviorNote),
             ),
         ),
@@ -1065,14 +1070,6 @@ async function generateInvoiceFromSelection(state, selectedIds, onReload) {
         && !r.payer_covered);
     if (lineItems.length === 0) { toast('All selected services are already invoiced.', 'fail'); return; }
 
-    // Defensive price calculation — try unit_price first, then catalog price,
-    // then 0. Mirrors how the row total is rendered so the on-screen number
-    // and the persisted subtotal always agree.
-    const priceOf = (r) => Number(r.price ?? r.unit_price ?? r.services?.price ?? 0);
-    const qtyOf   = (r) => Number(r.qty   ?? r.quantity   ?? 1);
-
-    const subtotal = lineItems.reduce((s, r) => s + priceOf(r) * qtyOf(r), 0);
-
     if (!state.visit?.id) {
         toast('No visit attached — cannot create an invoice.', 'fail');
         return;
@@ -1083,59 +1080,31 @@ async function generateInvoiceFromSelection(state, selectedIds, onReload) {
         return;
     }
 
-    const insertPayload = {
-        visit_id:        state.visit.id,
-        patient_id:      state.visit.patient_id || state.patient.id,
-        coverage_type:   state.visit.coverage_type || 'patient',
-        // BOOK_WIZARD_V1 — stamp the visit's payer onto the invoice (was never
-        // written, leaving the insurance tab's per-policy «used» permanently 0).
-        payer_id:        state.visit.payer_id || null,
-        payer_policy_id: state.visit.payer_policy_id || null,
-        subtotal,
-        total_amount:    subtotal,
-        paid_amount:     0,
-        status:          'unpaid',
-        created_by:      currentUser()?.id || null,
-    };
-    console.debug('[generateInvoice] inserting:', insertPayload, 'from', lineItems.length, 'line items');
-
-    // 1. Create the invoice row (status defaults to 'unpaid' per migration 004).
-    const { data: inv, error: invErr } = await supabase.from('invoices').insert(insertPayload).select().single();
-    if (invErr) {
-        console.error('[generateInvoice] insert failed:', invErr);
-        toast('Invoice create failed: ' + invErr.message, 'fail');
+    // EASYMED_REVIEW clinical-visits-queue-9 — счёт выставляет сервер. invoices,
+    // invoice_items и payments из браузера не пишет никто (реестр: только RPC
+    // счёта), и прямой insert отвечал «not allowed» любой роли. create_invoice_for_visit
+    // нумерует счёт, берёт цены из каталога (и цену врача), пишет позиции и
+    // привязывает к ним строки визита — одной транзакцией, как мастер записи.
+    const { data: billed, error: invErr } = await supabase.rpc('create_invoice_for_visit', {
+        visit_id:          state.visit.id,
+        visit_service_ids: lineItems.map(r => r.id),
+    });
+    const inv = billed && billed.invoice;
+    if (invErr || !inv) {
+        console.error('[generateInvoice] create_invoice_for_visit failed:', invErr);
+        toast('Invoice create failed: ' + ((invErr && invErr.message) || 'no invoice returned'), 'fail');
         return;
     }
-    console.debug('[generateInvoice] created invoice', inv.invoice_number || inv.id, 'subtotal=', subtotal);
-
-    // 2. Insert invoice_items + link them back into visit_services.invoice_item_id.
-    let itemsCreated = 0;
-    for (const r of lineItems) {
-        const unit = priceOf(r);
-        const qty  = qtyOf(r);
-        const total = unit * qty;
-        // DISPENSE_ITEM_V1: an item line (clinic_item_id set, service_id null)
-        // invoices with item_id + the product name, mirroring how service lines
-        // set service_id + the service name. So item charges stay traceable.
-        const isItem = !!r.clinic_item_id;
-        const { data: item, error: itemErr } = await supabase.from('invoice_items').insert({
-            invoice_id:  inv.id,
-            service_id:  isItem ? null : r.service_id,
-            item_id:     isItem ? r.clinic_item_id : null,
-            description: r.__service_name || (isItem ? 'Item' : 'Service'),
-            quantity:    qty,
-            unit_price:  unit,
-            total,
-        }).select().single();
-        if (itemErr) { console.warn('[invoice_items]', itemErr); continue; }
-        await supabase.from('visit_services').update({ invoice_item_id: item.id }).eq('id', r.id);
-        itemsCreated++;
-    }
-    console.debug('[generateInvoice]', itemsCreated, 'of', lineItems.length, 'line items linked');
+    const subtotal = Number(inv.total_amount || 0);
+    // Печатный счёт — по ценам, которые выставил сервер (позиции в порядке строк).
+    const billedItems = (billed.items || []);
+    const printRows = lineItems.map((r, i) => billedItems[i]
+        ? { ...r, price: billedItems[i].unit_price, qty: billedItems[i].quantity }
+        : r);
     await logInvoiceAction(state, inv, {
         action: 'created',
         fromStatus: null,
-        toStatus:   'unpaid',
+        toStatus:   inv.status || 'unpaid',
         amount:     subtotal,
         notes:      `${lineItems.length} line item${lineItems.length === 1 ? '' : 's'}`,
     });
@@ -1156,7 +1125,7 @@ async function generateInvoiceFromSelection(state, selectedIds, onReload) {
     // Pop up a print-ready invoice for the patient. The DB rows above are
     // already saved — this just renders a printable copy in a new window
     // (or an inline preview if pop-ups are blocked).
-    openInvoicePrintWindow(state, inv, lineItems);
+    openInvoicePrintWindow(state, inv, printRows);
     // Close the visit modal — the registrar's work here is done. The
     // invoice now lives on the Cashier screen; keeping the modal open
     // forced the user to manually close it every time and obscured the
@@ -1366,8 +1335,11 @@ function cancelledMetaText(state) {
 
 // PAYMENT_METHOD_QUICKPAY - method picker shared by the quick-pay panel + partial dialog.
 // Mirrors the Kassa methods; the chosen value is written to payments.method (was hardcoded 'cash').
+// EASYMED_REVIEW clinical-visits-queue-9 — только способы, которые принимает
+// record_payment: 'online' и 'insurance' сервер отвергал как unknown method
+// (страховая часть визита идёт в акт плательщика, а не в кассу).
 function paymentMethodSelect(pm) {
-    const METHODS = [['cash', 'Cash'], ['card', 'Card'], ['online', 'Online / acquiring'], ['insurance', 'Insurance'], ['transfer', 'Bank transfer']];
+    const METHODS = [['cash', 'Cash'], ['card', 'Card'], ['acquiring', 'Online / acquiring'], ['transfer', 'Bank transfer']];
     return h('select', {
         class: 'input',
         style: { height: '34px', padding: '0 10px', border: '1px solid var(--ink-200)', borderRadius: '8px', fontSize: '13px', background: '#fff' },
@@ -1389,7 +1361,7 @@ function paymentControls(state, inv, onReload) {
             paymentMethodSelect(pm)),
         h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } },
             h('button', {
-                class: 'btn btn-success', onclick: () => takePayment(state, inv, owed, 'paid', onReload, pm.method),
+                class: 'btn btn-success', onclick: () => takePayment(state, inv, owed, onReload, pm.method),
             }, Icon('Check', { size: 14 }), ' Mark paid (full)'),
             h('button', {
                 class: 'btn btn-outline', onclick: () => openPartialPaymentDialog(state, inv, onReload),
@@ -1401,24 +1373,16 @@ function paymentControls(state, inv, onReload) {
     );
 }
 
-// Full or partial payment: insert payments row, recompute paid_amount + status.
-async function takePayment(state, inv, amount, finalStatus, onReload, method = 'cash') {
+// Full or partial payment.
+// EASYMED_REVIEW clinical-visits-queue-9 — через record_payment: сервер пишет
+// платёж в смену кассира (открывает её сам), пересчитывает счёт, снимает бронь
+// и пропускает услуги счёта в очередь — одной транзакцией. Прямой insert в
+// payments/invoices отвечал «not allowed».
+async function takePayment(state, inv, amount, onReload, method = 'cash') {
     if (!amount || amount <= 0) { toast('Amount must be > 0.', 'fail'); return; }
-    const { error: payErr } = await supabase.from('payments').insert({
-        invoice_id: inv.id,
-        amount,
-        method,
-        cashier_id: (typeof window !== 'undefined' && window.easymed?.state?.user?.id) || null,   // SHIFT_CASHIER_ID_V1 — so the payment lands in the cashier's shift stats
-    });
-    if (payErr) { toast('Payment insert failed: ' + payErr.message, 'fail'); return; }
-    const newPaid = Math.min(Number(inv.paid_amount || 0) + amount, Number(inv.total_amount || 0));
-    const total   = Number(inv.total_amount || 0);
-    const status  = newPaid >= total ? 'paid' : finalStatus || (newPaid > 0 ? 'partial' : 'unpaid');
-    const update  = { paid_amount: newPaid, status };
-    if (status === 'paid') update.paid_at = new Date().toISOString();
-    const { error: updErr } = await supabase.from('invoices').update(update).eq('id', inv.id);
-    if (updErr) { toast('Invoice update failed: ' + updErr.message, 'fail'); return; }
-    await releaseServicesForInvoice(inv.id);
+    const { data: paidRes, error: payErr } = await supabase.rpc('record_payment', { invoice_id: inv.id, amount, method });
+    if (payErr) { toast('Payment failed: ' + payErr.message, 'fail'); return; }
+    const status = (paidRes && paidRes.invoice && paidRes.invoice.status) || inv.status;
     await logInvoiceAction(state, inv, {
         action: status === 'paid' ? 'paid' : 'partial',
         fromStatus: inv.status,
@@ -1442,15 +1406,15 @@ async function takePayment(state, inv, amount, finalStatus, onReload, method = '
     onReload();
 }
 
-// "Mark as debt" — invoice stays open at its current paid_amount; status becomes
-// 'partial' if anything's paid, else 'unpaid'. This makes the outstanding sum a
+// "Mark as debt" — invoice stays open at its current paid_amount and becomes a
 // debt against the patient until they come back to pay.
+// EASYMED_REVIEW clinical-visits-queue-9 — через mark_invoice_debt (статус debt,
+// услуги — в очередь, на сервере), а не прямой update invoices («not allowed»).
 async function markAsDebt(state, inv, onReload) {
     const paid = Number(inv.paid_amount || 0);
-    const status = paid > 0 ? 'partial' : 'unpaid';
-    const { error } = await supabase.from('invoices').update({ status }).eq('id', inv.id);
+    const { data: debtRes, error } = await supabase.rpc('mark_invoice_debt', { invoice_id: inv.id });
     if (error) { toast(error.message, 'fail'); return; }
-    await releaseServicesForInvoice(inv.id);
+    const status = (debtRes && debtRes.invoice && debtRes.invoice.status) || 'debt';
     await logInvoiceAction(state, inv, {
         action: 'debt',
         fromStatus: inv.status,
@@ -1467,35 +1431,6 @@ async function markAsDebt(state, inv, onReload) {
     });
     toast('Marked as debt — outstanding balance will show on the cashier screen.');
     onReload();
-}
-
-// Cashier has acknowledged the invoice (paid in full, partial, or debt).
-// Promote any still-pending services to 'queued' so they show up in the
-// service-provider's "My services" queue. Anything already moved past
-// queued is left alone.
-async function releaseServicesForInvoice(invoiceId) {
-    const { data: items, error: itemsErr } = await supabase
-        .from('invoice_items').select('id').eq('invoice_id', invoiceId);
-    if (itemsErr) { console.warn('[visit-modal] invoice_items lookup failed:', itemsErr); return; }
-    const ids = (items || []).map(i => i.id);
-    if (!ids.length) {
-        console.warn('[visit-modal] release: no invoice_items for invoice', invoiceId);
-        return;
-    }
-    // Same rule as the cashier: flip everything to 'queued' EXCEPT rows
-    // a provider has already moved past (in_progress / completed). Covers
-    // status='added', 'awaiting_payment', NULL, and re-billed cycles.
-    const { data: updated, error } = await supabase
-        .from('visit_services')
-        .update({ status: 'queued' })
-        .in('invoice_item_id', ids)
-        .not('status', 'in', '(in_progress,completed)')
-        .select('id, status, invoice_item_id');
-    if (error) {
-        console.warn('[visit-modal] visit_services release failed:', error);
-        return;
-    }
-    console.debug(`[visit-modal] released ${updated?.length || 0} visit_service rows to status=queued (invoice ${invoiceId.slice(0, 8)})`);
 }
 
 function openPartialPaymentDialog(state, inv, onReload) {
@@ -1533,7 +1468,7 @@ function openPartialPaymentDialog(state, inv, onReload) {
                     const amt = Number(amountInput.value);
                     if (!amt || amt <= 0 || amt > owed) { toast('Amount must be between 0 and ' + owed.toLocaleString('ru-RU'), 'fail'); return; }
                     // If it covers the whole debt, mark paid. Otherwise partial.
-                    await takePayment(state, inv, amt, amt >= owed ? 'paid' : 'partial', onReload, pmDlg.method);
+                    await takePayment(state, inv, amt, onReload, pmDlg.method);
                     overlay.remove();
                 } finally { ev.target.disabled = false; }
             } }, Icon('Check', { size: 14 }), ' Confirm payment'),

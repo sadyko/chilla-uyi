@@ -25,6 +25,8 @@ function requireRole(user, allowed) {
   }
 }
 
+const CLINIC_UTC_OFFSET = '+05:00';   // Asia/Tashkent
+
 // Принимаем и 'YYYY-MM-DDTHH:MM' из <input type="datetime-local">, и полный ISO.
 // Возвращаем канонический 'YYYY-MM-DDTHH:MM:SSZ' — в этом виде лежат все
 // остальные времена, и сравнение строк остаётся честным.
@@ -35,8 +37,16 @@ function normalizeIso(value) {
   const raw = value.trim();
   // Без зоны — значит местное время из формы: браузер прислал то, что ввёл
   // человек, и трактовать это как UTC значило бы сдвинуть дату на 5 часов.
+  //
+  // EASYMED_REVIEW clinical-inpatient-3 — комментарий выше говорил «местное»,
+  // а код дописывал «Z», то есть читал как UTC. Карточка койки заполняет поле
+  // по местному времени и шлёт его как есть, поэтому каждое «ОК» сдвигало
+  // поступление на +5 ч, а время за последние 5 часов отклонялось как «в
+  // будущем». Местное время клиники — Asia/Tashkent: UTC+5, без перехода на
+  // летнее время, поэтому смещение постоянное.
   const hasZone = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw);
-  const ms = Date.parse(hasZone ? raw : raw + 'Z');
+  const local = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw + 'T00:00' : raw;   // одна дата — полночь по Ташкенту
+  const ms = Date.parse(hasZone ? raw : local + CLINIC_UTC_OFFSET);
   if (!Number.isFinite(ms)) throw new RpcError('Дата поступления указана неверно.', 400);
   return new Date(ms).toISOString().slice(0, 19) + 'Z';
 }

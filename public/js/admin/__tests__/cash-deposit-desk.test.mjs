@@ -128,6 +128,8 @@ test('«Внести»: две кнопки наверху, по умолчан�
     assert.ok(all(body).findIndex((n) => n.tagName === 'INPUT' && /Поиск пациента/.test(n.attrs.placeholder || '')) > amtAt, 'поиск пациента — после суммы');
     assert.ok(shown(fieldOf(root, 'Статья')), 'статья видна');
     assert.equal(fieldOf(root, 'Пациент (необязательно)').style.display, 'none', 'пациента в «Прочем приходе» нет');
+    // cashier-3 — статья не выбирается сама: кассир выбирает её в списке.
+    all(root).find((n) => n.tagName === 'SELECT').value = '5';
     amt.value = '50000';
     const c = await submit(root);
     assert.deepEqual(sent(c, 'cash_move'), { kind: 'in', amount: 50000, currency: 'UZS', note: '', category_id: 5, article: 'Спонсорская помощь' });
@@ -250,6 +252,62 @@ test('список «Депозиты без пациента»: дата, су�
     const empty = mkEl('div');
     desk.__test_paintUnassigned(empty, mkEl('div'));
     assert.match(flat(textOf(empty)), /Депозитов без пациента нет\./);
+});
+
+// EASYMED_REVIEW final-fix F1 — ошиблись в сумме или деньги отдали назад: «Отменить».
+const unassignedRows = () => {
+    desk.__test_state.unassigned = UNASSIGNED;
+    const el = mkEl('div');
+    desk.__test_paintUnassigned(el, mkEl('div'));
+    return all(el).filter((n) => n.tagName === 'TR' && n.children[0].tagName === 'TD');
+};
+const CANCEL_HINT = 'Деньги выйдут из кассы изъятием под статьёй «Депозит без пациента» — это не расход. Ошиблись в сумме — отмените и внесите заново.';
+
+test('«Отменить» депозит без пациента: окно с суммой, причина необязательна; cash_deposit_cancel; отказ — окно открыто', async () => {
+    const rows = unassignedRows();
+    assert.ok(rows.every((r) => btn(r, 'Отменить') && btn(r, 'Прикрепить к пациенту')), 'в каждой строке обе кнопки');
+    fire(btn(rows[1], 'Отменить'), 'click');
+    const ov = document.body.children.at(-1);
+    const t = flat(textOf(ov));
+    for (const p of ['Отменить депозит без пациента', '300 000 сум', 'за анализы', 'Причина (необязательно)', CANCEL_HINT]) {
+        assert.ok(t.includes(p), 'нет «' + p + '» в: ' + t);
+    }
+    replies.cash_deposit_cancel = { refuse: 'В кассе нет такой суммы — отменить этот депозит нельзя.' };
+    calls.length = 0;
+    fire(btn(ov, 'Отменить депозит'), 'click'); await tick(10);
+    assert.deepEqual(sent(calls, 'cash_deposit_cancel'), { movement_id: 40, note: '' });
+    assert.equal(lastToast().textContent, 'В кассе нет такой суммы — отменить этот депозит нельзя.');
+    assert.ok(!ov.removed, 'отказ — окно открыто');
+
+    all(ov).find((n) => n.tagName === 'INPUT').value = 'лишний ноль';
+    replies.cash_deposit_cancel = { movement: { id: 50 } };
+    calls.length = 0;
+    fire(btn(ov, 'Отменить депозит'), 'click'); await tick(10);
+    assert.deepEqual(sent(calls, 'cash_deposit_cancel'), { movement_id: 40, note: 'лишний ноль' });
+    assert.equal(lastToast().textContent, 'Депозит без пациента отменён');
+    assert.ok(ov.removed, 'окно закрыто');
+});
+
+test('en: «Отменить» депозит без пациента по-английски; отказ сервера переведён', async () => {
+    setLang('en');
+    try {
+        const rows = unassignedRows();
+        fire(btn(rows[0], 'Cancel'), 'click');
+        const ov = document.body.children.at(-1);
+        const t = flat(textOf(ov));
+        for (const p of ['Cancel the deposit without a patient', '$20', 'Reason (optional)',
+            'The money leaves the till as a withdrawal under the category «Deposit without a patient» — it is not an expense. Wrong amount — cancel it and add it again.']) {
+            assert.ok(t.includes(p), 'нет «' + p + '» в: ' + t);
+        }
+        replies.cash_deposit_cancel = { refuse: 'Депозит без пациента уже отменён.', status: 409 };
+        calls.length = 0;
+        fire(btn(ov, 'Cancel the deposit'), 'click'); await tick(10);
+        assert.deepEqual(sent(calls, 'cash_deposit_cancel'), { movement_id: 41, note: '' });
+        assert.equal(lastToast().textContent, 'The deposit without a patient is already cancelled.');
+        replies.cash_deposit_cancel = { movement: { id: 51 } };
+        fire(btn(ov, 'Cancel the deposit'), 'click'); await tick(10);
+        assert.equal(lastToast().textContent, 'Deposit without a patient cancelled');
+    } finally { setLang('ru'); }
 });
 
 // ---- X-отчёт, плитки ----------------------------------------------------------------------

@@ -1,14 +1,13 @@
 // WEBSITE_V1 — статичные страницы: о клинике, контакты, вопросы-ответы,
 // правовые документы (конфиденциальность/условия использования). Контактная
-// и мини-форма обратного звонка отправляются на /api/requests (задача 10) —
-// здесь только корректный HTML: обработка отправки и JS-улучшение форм
-// (site.js) появятся вместе с самим эндпоинтом.
+// и мини-форма обратного звонка отправляются на /api/requests (задача 10);
+// site.js улучшает обе до fetch с ответом прямо в форме (см. formOpen ниже).
 //
 // ЭКРАНИРОВАНИЕ: page() вставляет body КАК ЕСТЬ (см. заголовок layout.js) —
 // каждое значение из БД здесь обязано пройти через esc(). Единственное
 // намеренное исключение — settings.contact.map_embed (см. renderContact),
 // как и на главной (home.js/contactSection).
-import { page, esc } from './layout.js';
+import { page, esc, requestErrorAttrs } from './layout.js';
 import { t, pickContent, DEFAULT_LANG, LANGS } from '../i18n.js';
 import { getSettings, publishedFaq, publishedTestimonials, clinicHours } from '../content.js';
 import { faqJsonLd } from '../seo.js';
@@ -287,6 +286,21 @@ function workingHoursBlock(lang, clinic) {
 </div>`;
 }
 
+// EASYMED_REVIEW public-site-1 — открывающий тег обеих форм страницы.
+//
+// Класс js-request-form и тексты data-* — тот же хук, что у формы записи
+// (appointment.js) и окна заявки (layout.js): по нему site.js шлёт форму
+// через fetch и показывает успех или ошибку прямо в форме, на языке страницы.
+// Без него форма уходила обычным POST, и любая ошибка заявки (неверный телефон,
+// имя из одних пробелов, шестая заявка за минуту) открывала посетителю голый
+// английский JSON вместо страницы.
+function formOpen(lang, extraClass) {
+  return `<form class="contact-form${extraClass} js-request-form" action="/api/requests" method="post"
+  data-success-title="${esc(t(lang, 'form.sent_title'))}"
+  data-success-text="${esc(t(lang, 'form.sent_text'))}"
+ ${requestErrorAttrs(lang)}>`;
+}
+
 // Скрытые поля общие для обеих форм страницы (тип различается на вызове).
 // ts — эпоха в мс на момент рендера страницы (не отправки формы) — задача 10
 // использует её вместе с per-IP throttle против спама.
@@ -299,7 +313,7 @@ function hiddenFields(lang, path, type, ts) {
 }
 
 function contactForm(lang, path, ts) {
-  return `<form class="contact-form" action="/api/requests" method="post">
+  return `${formOpen(lang, '')}
 ${hiddenFields(lang, path, 'contact', ts)}
 <div class="form-field">
 <label class="form-field__label" for="contact-name">${esc(t(lang, 'form.name'))}</label>
@@ -318,7 +332,7 @@ ${hiddenFields(lang, path, 'contact', ts)}
 }
 
 function callbackForm(lang, path, ts) {
-  return `<form class="contact-form contact-form--callback" action="/api/requests" method="post">
+  return `${formOpen(lang, ' contact-form--callback')}
 ${hiddenFields(lang, path, 'callback', ts)}
 <div class="form-field">
 <label class="form-field__label" for="callback-name">${esc(t(lang, 'form.name'))}</label>

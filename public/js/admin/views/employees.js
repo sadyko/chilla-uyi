@@ -10,8 +10,8 @@
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, field, checkField, Ring, initials, Tag } from '../ui.js';
 import { tr } from '../i18n.js';
-import { phoneInput } from '../phone-input.js?v=ph1';
-import { importExportButtons } from './section-import-export.js?v=aug17e';   // DATA_TRANSFER_V1
+import { phoneInput } from '../phone-input.js?v=fin2';
+import { importExportButtons } from './section-import-export.js?v=fin2';   // DATA_TRANSFER_V1
 import { soleBranchId } from '../branch-context.js?v=bc3';                  // SOLE_BRANCH_V1
 import { specialtyOptions } from '../specialties.js?v=spec1';               // SPECIALTY_LIST_V1
 import { departmentMatches } from '../../shared/service-department.js?v=sd1';   // SVC_DEPARTMENT_COL_V1

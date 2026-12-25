@@ -292,7 +292,10 @@ function pushCard() {
         clear(bubble);
         const body = String(text.value || '');
         const url = String(linkUrl.value || '').trim();
-        const label = String(linkText.value || '').trim() || 'Открыть';
+        // EASYMED_REVIEW telegram-7 — та же надпись по умолчанию, что ставит
+        // сервер (normalizeLink в broadcast.js): предпросмотр не должен обещать
+        // пациенту другую кнопку, чем придёт.
+        const label = String(linkText.value || '').trim() || 'Подробнее';
         const hasAny = body.trim() || fileKind || url;
 
         if (!hasAny) {

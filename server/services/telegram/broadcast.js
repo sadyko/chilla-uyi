@@ -9,6 +9,8 @@ import { sendMessage, sendPhoto, sendDocument, photoFileId, TelegramError } from
 import { findPatientsByPhone } from './documents.js';
 import { logMessage } from './flow.js';
 import { readMedia } from './media.js';   // TELEGRAM_MEDIA_V1
+import { inLocalRange } from '../domain/day.js';   // EASYMED_REVIEW telegram-5 — местные сутки клиники
+import { outstandingWhere } from '../domain/money.js';   // EASYMED_REVIEW telegram-6 — долг как в кассе
 // TELEGRAM_CHAT_FILE_V1 — лимит подписи к файлу общий с перепиской, а не
 // вторая его копия здесь.
 import { CAPTION_LIMIT } from '../../../public/js/shared/chat-attachment.js';
@@ -200,10 +202,13 @@ function matchesFilters(db, patientId, f) {
   }
 
   if (f.visited_from || f.visited_to) {
+    // EASYMED_REVIEW telegram-5 — visit_date хранится меткой времени в UTC, а
+    // «с … по …» — местные дни. Строковое BETWEEN по дням выбрасывало весь
+    // последний день (…T06:30Z > '…-20') и считало ночные визиты вчерашними.
     const from = f.visited_from || '0000-01-01';
     const to = f.visited_to || '9999-12-31';
     const n = db.prepare(
-      'SELECT COUNT(*) c FROM visits WHERE patient_id = ? AND visit_date BETWEEN ? AND ?')
+      `SELECT COUNT(*) c FROM visits WHERE patient_id = ? AND ${inLocalRange('visit_date')}`)
       .get(patientId, from, to).c;
     if (!n) return false;
   }
@@ -245,12 +250,14 @@ function matchesFilters(db, patientId, f) {
   }
 
   if (f.unpaid) {
-    // Долг — это невыкупленный счёт: статус unpaid/debt либо оплачено меньше
-    // суммы. Аннулированные (void) в долг не считаются.
+    // EASYMED_REVIEW telegram-6 — долг пациента считается так же, как в кассе:
+    // свой счёт (payer_id IS NULL) в статусе из OUTSTANDING_STATUSES. Счёт
+    // плательщика (госпрограмма, страховая, организация) в кассе не
+    // оплачивается никогда, а возвращённый — не долг; своё правило здесь
+    // слало напоминание о долге тем, у кого касса долга не видит.
     const n = db.prepare(
       `SELECT COUNT(*) c FROM invoices
-        WHERE patient_id = ? AND status <> 'void'
-          AND (status IN ('unpaid','debt') OR COALESCE(paid_amount,0) < COALESCE(total_amount,0))`)
+        WHERE patient_id = ? AND payer_id IS NULL AND ${outstandingWhere()}`)
       .get(patientId).c;
     if (!n) return false;
   }

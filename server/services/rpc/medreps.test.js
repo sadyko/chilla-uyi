@@ -194,6 +194,11 @@ test('внутренние направления: счёт по статуса�
   rec.run(2, 3, 4, 'pending', '2026-10-07T08:00:00Z');    // не выполнено → 0
   rec.run(3, 1, 4, 'cancelled', '2026-10-08T08:00:00Z');
   rec.run(1, 1, 4, 'done', '2026-09-05T08:00:00Z');       // вне периода
+  // EASYMED_REVIEW crm-marketing-medreps-4 — «выполнено» = услуга заведена в визит и
+  // оплачена: у каждого выполненного направления своя оплаченная строка счёта.
+  billed(db, { patient: 1, service: 1, amount: 100000, at: '2026-09-06T09:00:00Z' });
+  billed(db, { patient: 1, service: 1, amount: 100000, at: '2026-10-05T09:00:00Z' });
+  billed(db, { patient: 2, service: 2, amount: 400000, at: '2026-10-06T09:00:00Z' });
 
   const r = medrepInternalReferrals(db, P, ADMIN);
   const doc = r.rows.find((x) => x.id === 4);
@@ -220,5 +225,124 @@ test('внутренние направления: фикс-ставка гру�
   db.prepare("INSERT INTO referral_rewards (name, percent, active, is_default, group_rates) VALUES ('Стандарт', 5, 1, 1, ?)")
     .run(JSON.stringify({ 6: { k: 'fix', v: 70000 } }));
   db.prepare("INSERT INTO recommended_services (patient_id, service_id, recommended_by, status, created_at) VALUES (1,2,4,'done','2026-10-05T08:00:00Z')").run();
+  billed(db, { patient: 1, service: 2, amount: 400000, at: '2026-10-05T09:00:00Z' });   // crm-marketing-medreps-4: оплачено
   assert.equal(medrepInternalReferrals(db, P, ADMIN).rows.find((x) => x.id === 4).reward, 70000);
+});
+
+// EASYMED_REVIEW crm-marketing-medreps-4 — вознаграждение за внутреннее
+// направление считалось как «цена из каталога СЕЙЧАС × ставка» для любой строки
+// recommended_services со статусом 'done'. Ни визита, ни счёта, ни оплаты за этим
+// не стояло: статус 'done' врач может записать сам через /api/db, отменённый или
+// со скидкой счёт платился полностью, а новая цена в каталоге меняла уже
+// выплаченный прошлый период. Теперь база — ОПЛАЧЕННАЯ строка счёта этой услуги
+// у этого пациента, заведённая в визит после рекомендации: сумма строки после
+// скидки, на момент выставления счёта.
+function seedInternal() {
+  const db = seed();
+  db.prepare("UPDATE users SET is_doctor = 1, specialty = 'Терапевт' WHERE id = 4").run();
+  db.prepare("INSERT INTO services (id, name, price, type_id) VALUES (2,'МРТ',2000000,NULL)").run();
+  db.prepare("INSERT INTO referral_rewards (name, percent, active, is_default) VALUES ('Стандарт', 10, 1, 1)").run();
+  return db;
+}
+const recommend = (db, { patient = 1, service = 2, status = 'done', at = '2026-10-05T08:00:00Z' } = {}) =>
+  db.prepare('INSERT INTO recommended_services (patient_id, service_id, recommended_by, status, created_at) VALUES (?,?,4,?,?)')
+    .run(patient, service, status, at).lastInsertRowid;
+// Визит пациента с этой услугой и строка счёта, к которой её привязала касса.
+function billed(db, { patient = 1, service = 2, amount = 2000000, discount = 0, status = 'paid', payerId = null, at = '2026-10-06T09:00:00Z' } = {}) {
+  const vid = db.prepare("INSERT INTO visits (patient_id, visit_date, status) VALUES (?,?,'arrived')").run(patient, at).lastInsertRowid;
+  const inv = db.prepare(`INSERT INTO invoices (invoice_number, visit_id, patient_id, subtotal, discount_amount, total_amount, paid_amount, status, created_at, paid_at, payer_id)
+                          VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('INV-V' + vid, vid, patient, amount, discount, amount - discount, status === 'paid' ? amount - discount : 0,
+         status, at, status === 'paid' ? at : null, payerId).lastInsertRowid;
+  const item = db.prepare('INSERT INTO invoice_items (invoice_id, service_id, quantity, unit_price, total, created_at) VALUES (?,?,1,?,?,?)')
+    .run(inv, service, amount, amount, at).lastInsertRowid;
+  db.prepare('INSERT INTO visit_services (visit_id, service_id, quantity, unit_price, total, invoice_item_id, created_at) VALUES (?,?,1,?,?,?,?)')
+    .run(vid, service, amount, amount, item, at);
+  return inv;
+}
+const internalOf = (db) => medrepInternalReferrals(db, P, ADMIN).rows.find((x) => x.id === 4);
+
+test('crm-marketing-medreps-4: «выполнено» без визита и счёта не оплачивается', async () => {
+  const db = seedInternal();
+  // Врач записывает себе «выполненное» направление сам — тем же /api/db, что и экран.
+  const { compile } = await import('../../db/query-compiler.js');
+  const ins = compile({ table: 'recommended_services', op: 'insert',
+    values: { patient_id: 1, service_id: 2, recommended_by: 4, status: 'done' } }, { id: 4, role: 'doctor' });
+  db.prepare(ins.sql).run(...ins.params);
+  assert.equal(db.prepare('SELECT status FROM recommended_services').get().status, 'pending',
+    'при создании направление всегда «ожидает»: статус ставит регистратура, добавляя услугу в визит');
+  db.prepare("UPDATE recommended_services SET status = 'done', created_at = '2026-10-05T08:00:00Z'").run();
+
+  const doc = internalOf(db);
+  assert.equal(doc.reward, 0, 'ни визита, ни счёта, ни оплаты — платить не за что');
+  assert.equal(doc.done, 0);
+  assert.equal(doc.pending, 1, 'строка ждёт оплаты');
+  assert.equal(doc.done_sum, 0);
+});
+
+test('crm-marketing-medreps-4: база — оплаченная строка счёта, а не цена каталога сейчас', () => {
+  const db = seedInternal();
+  recommend(db);
+  billed(db, { amount: 2000000 });
+  assert.equal(internalOf(db).reward, 200000, '10% от оплаченных 2 000 000');
+
+  db.prepare('UPDATE services SET price = 3000000 WHERE id = 2').run();
+  const doc = internalOf(db);
+  assert.equal(doc.reward, 200000, 'новая цена в каталоге не меняет уже оплаченный период');
+  assert.equal(doc.done_sum, 2000000);
+  assert.equal(doc.items[0].price, 2000000, 'в строке — сумма из счёта');
+});
+
+test('crm-marketing-medreps-4: скидка уменьшает базу; неоплаченный и отменённый счёт не платятся', () => {
+  const db = seedInternal();
+  recommend(db, { patient: 1 });
+  billed(db, { patient: 1, amount: 2000000, discount: 500000 });
+  recommend(db, { patient: 2 });
+  billed(db, { patient: 2, amount: 2000000, status: 'unpaid' });
+  recommend(db, { patient: 3 });
+  billed(db, { patient: 3, amount: 2000000, status: 'void' });
+
+  const doc = internalOf(db);
+  assert.equal(doc.reward, 150000, '10% от 1 500 000 после скидки; неоплаченный и отменённый — ноль');
+  assert.equal(doc.done, 1);
+  assert.equal(doc.pending, 2, 'не оплачено — ещё ждёт');
+  assert.equal(doc.done_sum, 1500000);
+  assert.deepEqual(doc.items.map((it) => it.reward).sort((a, b) => a - b), [0, 0, 150000]);
+});
+
+test('crm-marketing-medreps-4: одна оплаченная строка — одно вознаграждение; счёт раньше рекомендации не в зачёт', () => {
+  const db = seedInternal();
+  // Услугу пациент оплатил ДО рекомендации — это не её заслуга.
+  billed(db, { patient: 1, at: '2026-10-02T09:00:00Z' });
+  recommend(db, { patient: 1, at: '2026-10-05T08:00:00Z' });
+  assert.equal(internalOf(db).reward, 0, 'оплата до рекомендации направлением не считается');
+
+  // Две рекомендации той же услуги и один оплаченный визит после обеих.
+  recommend(db, { patient: 1, at: '2026-10-06T08:00:00Z' });
+  billed(db, { patient: 1, at: '2026-10-07T09:00:00Z' });
+  const doc = internalOf(db);
+  assert.equal(doc.reward, 200000, 'одна оплаченная услуга оплачивает одно направление');
+  assert.equal(doc.done, 1);
+});
+
+test('crm-marketing-medreps-4: счёт плательщику по договору — как у гонорара врача', () => {
+  const db = seedInternal();
+  const payer = db.prepare("INSERT INTO payers (name, kind) VALUES ('ООО Тест-Завод','corporate')").run().lastInsertRowid;
+  recommend(db);
+  billed(db, { amount: 1000000, status: 'unpaid', payerId: payer });
+  assert.equal(internalOf(db).reward, 100000,
+    'счёт контрагенту в кассе не закрывается — он основание, как в DOCTOR_PAY_BASIS_V1');
+});
+
+test('crm-marketing-medreps-4: неоплаченная строка раннего направления не забирает оплату следующего', () => {
+  const db = seedInternal();
+  recommend(db, { patient: 1, at: '2026-10-03T08:00:00Z' });             // услугу завели в визит, не оплатили
+  billed(db, { patient: 1, status: 'unpaid', at: '2026-10-04T09:00:00Z' });
+  recommend(db, { patient: 1, at: '2026-10-05T08:00:00Z' });             // второе направление — оплачено
+  billed(db, { patient: 1, at: '2026-10-06T09:00:00Z' });
+  const doc = internalOf(db);
+  assert.deepEqual(doc.items.map((it) => [it.created_at, it.state, it.reward]), [
+    ['2026-10-05T08:00:00Z', 'done', 200000],
+    ['2026-10-03T08:00:00Z', 'pending', 0],
+  ]);
 });

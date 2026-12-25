@@ -16,6 +16,11 @@ const PHONE_A = '+998 90 000 00 21';
 const PHONE_B = '+998 91 444 55 66';
 
 // Ловушка вместо сети: собираем всё, что бот попытался отправить.
+//
+// EASYMED_REVIEW telegram-1 — одно правило настоящего Telegram ловушка
+// соблюдает: sendMessage без текста он отклоняет (400 «message text is empty»).
+// Ловушка, принимавшая любое тело, не замечала, что после подтверждения номера
+// бот шлёт пустое сообщение и дальше не идёт.
 function harness() {
   const sent = [];
   const deps = {
@@ -24,6 +29,10 @@ function harness() {
       let params = {};
       try { params = JSON.parse(opts.body); } catch { params = { multipart: true }; }
       sent.push({ method, params });
+      if (method === 'sendMessage' && !String(params.text ?? '').trim()) {
+        return { ok: false, status: 400,
+                 json: async () => ({ ok: false, description: 'Bad Request: message text is empty' }) };
+      }
       return { ok: true, status: 200, json: async () => ({ ok: true, result: {} }) };
     },
   };
@@ -85,6 +94,27 @@ test('свой подтверждённый номер связывает чат
   db.close();
 });
 
+// EASYMED_REVIEW telegram-1 — у подтверждения номера был ключ T.linked, которого
+// в T нет: сообщение уходило без текста, Telegram отвечал 400, и до выбора
+// пациента дело не доходило. А именно это сообщение возвращает постоянное меню:
+// клавиатура «Отправить номер» одноразовая.
+test('после подтверждения номера бот говорит об этом и возвращает меню', async () => {
+  const { db } = seed();
+  const { sent, deps } = harness();
+
+  await handleUpdate(db, TOKEN, contactMsg(650, 650, 650, PHONE_A), deps);
+
+  const msgs = sent.filter((s) => s.method === 'sendMessage');
+  assert.ok(msgs.length >= 2, 'подтверждение и следом выбор пациента: ' + msgs.length);
+  const confirm = msgs[0].params;
+  assert.match(confirm.text, /Raqam tasdiqlandi/, 'по-узбекски');
+  assert.match(confirm.text, /Номер подтверждён/, 'и по-русски');
+  assert.ok(confirm.text.indexOf('Raqam') < confirm.text.indexOf('Номер'), 'узбекский первым');
+  assert.ok(confirm.reply_markup && confirm.reply_markup.is_persistent, 'постоянное меню вернулось');
+  assert.match(msgs.at(-1).params.text, /несколько человек/, 'дальше — выбор пациента');
+  db.close();
+});
+
 test('чужой пациент недоступен, даже если подделать кнопку', async () => {
   const { db, c } = seed();
   const { deps, texts } = harness();
@@ -140,5 +170,56 @@ test('один пациент на номере — сразу список до
   await handleUpdate(db, TOKEN, contactMsg(1000, 1000, 1000, PHONE_B), deps);
   // У Каримова документов нет — но и вопроса «чьи показать» быть не должно.
   assert.doesNotMatch(sent.at(-1).params.text, /несколько человек/);
+  db.close();
+});
+
+// EASYMED_REVIEW telegram-8 — бот пациентов обслуживает только личные чаты.
+// Ежедневный отчёт уходит тем же ботом в группу руководства, значит бот в ней
+// состоит и получает её сообщения. Без проверки chat.type ответ менеджера на
+// отчёт ложился в «Чат с пациентами» непрочитанным, а бот отвечал в группу
+// приветствием пациента с кнопкой «поделиться номером». Бот партнёров эту
+// проверку делает (partner/flow.js).
+const GROUP = -1001234567890;
+
+test('сообщения из группы бот не обрабатывает и в переписку не пишет', async () => {
+  const { db } = seed();
+  const { sent, deps } = harness();
+  const chat = { id: GROUP, type: 'supergroup', title: 'Руководство' };
+
+  // Служебное «бота добавили в группу» и ответ менеджера на отчёт.
+  await handleUpdate(db, TOKEN, { message: { message_id: 1, chat, from: { id: 700, first_name: 'Менеджер' },
+    new_chat_members: [{ id: 1, is_bot: true }] } }, deps);
+  await handleUpdate(db, TOKEN, { message: { message_id: 2, chat, from: { id: 700, first_name: 'Менеджер' },
+    text: 'Почему касса на 20% ниже?' } }, deps);
+  await handleUpdate(db, TOKEN, { message: { message_id: 3, chat, from: { id: 700 }, text: '/start' } }, deps);
+
+  assert.deepEqual(sent, [], 'в группу бот ничего не отправляет');
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM telegram_messages WHERE chat_id = ?').get(String(GROUP)).c, 0,
+    'группа не появляется в «Чате с пациентами»');
+  db.close();
+});
+
+test('контакт и кнопка из группы связки не создают', async () => {
+  const { db } = seed();
+  const { sent, deps } = harness();
+  const chat = { id: GROUP, type: 'group' };
+  await handleUpdate(db, TOKEN, { message: { message_id: 4, chat, from: { id: 700, first_name: 'М' },
+    contact: { phone_number: PHONE_A, user_id: 700 } } }, deps);
+  await handleUpdate(db, TOKEN, { callback_query: { id: 'cq1', data: 'p:1', from: { id: 700 },
+    message: { message_id: 5, chat } } }, deps);
+
+  assert.equal(activeLink(db, GROUP), undefined, 'группу нельзя привязать к карте пациента');
+  assert.deepEqual(sent, []);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM telegram_messages').get().c, 0);
+  db.close();
+});
+
+test('личный чат с явным type=private работает как прежде', async () => {
+  const { db } = seed();
+  const { deps, texts } = harness();
+  await handleUpdate(db, TOKEN, { message: { message_id: 6, chat: { id: 800, type: 'private' },
+    from: { id: 800 }, text: 'Salom' } }, deps);
+  assert.equal(texts().length, 1, 'приветствие с просьбой подтвердить номер');
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM telegram_messages WHERE chat_id = '800' AND direction = 'in'").get().c, 1);
   db.close();
 });

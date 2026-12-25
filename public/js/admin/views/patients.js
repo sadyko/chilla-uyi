@@ -3,10 +3,11 @@
 // filter / sort / page / keystroke fires a fresh PostgREST query.
 
 import { h, Icon, Avatar, Tag, StatusTag, PageHead, toast, clear } from '../ui.js';
-import { registrarHeader } from './registrar-header.js?v=roleaud1';
-import { loadPatientsPaged, findAllDuplicatePatientIds, mergePatients } from '../data.js';   // DUP_MERGE_V1
+import { tr } from '../i18n.js';
+import { registrarHeader } from './registrar-header.js?v=fin2';
+import { loadPatientsPaged, findAllDuplicatePatientIds, mergePatients } from '../data.js?v=fin2';   // DUP_MERGE_V1
 import { scopedDoctorId } from '../permissions.js';
-import { openServicePickerModal } from './service-picker-modal.js?v=aug17e';
+import { openServicePickerModal } from './service-picker-modal.js?v=fin2';
 
 // DATA_TRANSFER_V1 — the Шаблон / Импорт / Экспорт trio used to sit in this
 // header too. It was removed: the same three actions live in Настройки →
@@ -460,7 +461,9 @@ function openMergeModal() {
             paintDuplicateCount();
             await fetchAndPaint();
         } catch (e) {
-            toast('Не удалось объединить: ' + (e && e.message || e), 'fail');
+            // EASYMED_REVIEW client-shell-1 — отказ сервера (не администратор, показатели за одну
+            // смену у обеих карт) — на языке экрана: toast сам не переводит.
+            toast(tr('Не удалось объединить:') + ' ' + tr(String(e && e.message || e)), 'fail');
             mergeBtn.disabled = false; mergeBtn.textContent = '';
             mergeBtn.append(Icon('Check', { size: 14 }), ' Объединить');
         }

@@ -37,7 +37,12 @@ export function barcodeSVG(text, opts) {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${w.toFixed(1)}" height="${height}" viewBox="0 0 ${w.toFixed(1)} ${height}" preserveAspectRatio="none" shape-rendering="crispEdges">${rects}</svg>`;
 }
 
-const _esc = (s) => String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+// EASYMED_REVIEW lab-diagnostics-2 — кавычки тоже: имя пациента стоит и в
+// атрибуте title="…", а окно этикетки того же происхождения и с window.opener.
+// Кавычка в имени закрывала атрибут и дописывала свои (onfocus=… выполнялся с
+// сессией лаборатории).
+const _esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 // Printer-agnostic sample label: opens a label-sized print window and calls window.print()
 // so the user picks any installed printer (Xprinter XP-365B or other). One label per call.

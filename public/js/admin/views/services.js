@@ -12,14 +12,15 @@
 // SERVICE_DELETE_V1 — /api/db still grants DELETE on services to nobody, on
 // purpose: removal goes through the `delete_service` RPC
 // (server/services/rpc/catalog.js), which refuses any service that appears in a
-// visit, invoice, admission, queue ticket, lab panel or CRM lead, and offers
-// deactivation instead. Keeping the generic delete verb closed means there is
-// no second path that skips that check.
+// visit, invoice, admission, queue ticket, lab panel, CRM lead, website request
+// or card, or a doctor's recommendation, and offers deactivation instead.
+// Keeping the generic delete verb closed means there is no second path that
+// skips that check.
 
 import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, Tag, field, checkField } from '../ui.js';
 import { tr } from '../i18n.js';
-import { importExportButtons } from './section-import-export.js?v=aug17e';   // DATA_TRANSFER_V1
+import { importExportButtons } from './section-import-export.js?v=fin2';   // DATA_TRANSFER_V1
 import { ratesOf } from './doctor-pool.js?v=dp1';   // SVC_PERFORMERS_V1 — тот же разбор service_rates, что и в мастере визита
 import { canEdit } from '../permissions.js';   // SVC_DEPARTMENT_COL_V1
 import { departmentMatches } from '../../shared/service-department.js?v=sd1';
@@ -757,7 +758,9 @@ function openServiceModal(svc, onSaved) {
         const name  = nameInp.value.trim();
         const price = Number(priceInp.value);
         if (!name) { toast('Enter a service name.', 'fail'); return; }
-        if (!Number.isFinite(price) || price < 0) { toast('Enter a valid price.', 'fail'); return; }
+        // EASYMED_REVIEW settings-catalog-4 — Number('') is 0, so an emptied price
+        // used to pass and save the service at 0.
+        if (String(priceInp.value).trim() === '' || !Number.isFinite(price) || price < 0) { toast('Enter a valid price.', 'fail'); return; }
 
         saveBtn.disabled = true;
         const prevLabel = saveBtn.textContent;
@@ -786,11 +789,19 @@ function openServiceModal(svc, onSaved) {
                 const refText    = refTextInp.value.trim();
                 const refLow     = Number(refLowInp.value);
                 const refHigh    = Number(refHighInp.value);
-                if (specimen) payload.specimen = specimen;
-                if (resultUnit) payload.result_unit = resultUnit;
-                if (refText) payload.ref_text = refText;
+                // EASYMED_REVIEW settings-catalog-4 — the UPDATE writes only the keys
+                // it is sent, so on edit an emptied field must go as null: omitted,
+                // the old norm or unit stayed in the base behind «Saved», and the
+                // lab (laboratory.js reads the service's own norm when it has no
+                // panel) kept flagging results against it. New services just omit them.
+                const cleared = (k) => { if (isEdit) payload[k] = null; };
+                if (specimen) payload.specimen = specimen; else cleared('specimen');
+                if (resultUnit) payload.result_unit = resultUnit; else cleared('result_unit');
+                if (refText) payload.ref_text = refText; else cleared('ref_text');
                 if (refLowInp.value !== '' && Number.isFinite(refLow)) payload.ref_low = refLow;
+                else if (String(refLowInp.value).trim() === '') cleared('ref_low');
                 if (refHighInp.value !== '' && Number.isFinite(refHigh)) payload.ref_high = refHigh;
+                else if (String(refHighInp.value).trim() === '') cleared('ref_high');
             }
 
             const { error } = isEdit
@@ -833,3 +844,5 @@ function openServiceModal(svc, onSaved) {
     document.body.appendChild(overlay);
     nameInp.focus();
 }
+
+export const __test_openServiceModal = openServiceModal;   // EASYMED_REVIEW settings-catalog-4

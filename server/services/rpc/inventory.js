@@ -18,7 +18,10 @@ const DISPENSE_ROLES = ['admin', 'doctor', 'nurse', 'inventory'];
 // DOCTOR_WORKSPACE_V1 — a doctor can void their own not-yet-invoiced dispense
 // from the workspace (easymed's void_dispensed_visit_item allows it; the
 // invoiced-line guard in voidDispense still blocks anything billed).
-const VOID_ROLES = ['admin', 'inventory', 'doctor'];
+// EASYMED_REVIEW doctor-workspace-4 — the same roles that dispense: a nurse dispenses in
+// «Процедуры», on the bed console and in the admission window, and «Убрать» on her own
+// not-yet-billed line answered 403.
+const VOID_ROLES = ['admin', 'inventory', 'doctor', 'nurse'];
 
 function requireRole(user, allowed) {
   // MULTI_ROLE_SERVER_V1 — extras count too, not the primary role alone.
@@ -29,6 +32,14 @@ function requireRole(user, allowed) {
 
 function round2(n) {
   return Math.round(n * 100) / 100;
+}
+
+// EASYMED_REVIEW doctor-workspace-11 — stock quantities are fractional (the picker and the
+// bed console take step 'any'), so `on_hand ∓ qty` drifts in binary floating point:
+// 0.3 − 0.1 − 0.1 gave 0.09999999999999998 and the last 0.1 dose was refused. Round the
+// stock to 6 places on every dispense/void. Not round2: that would wipe 0.0001-step doses.
+function roundQ(n) {
+  return Math.round(n * 1e6) / 1e6 || 0; // `|| 0` turns −0 into 0
 }
 
 function isPositiveInt(v) {
@@ -120,15 +131,16 @@ export function dispenseItem(db, args, user) {
     if (!product.active) {
       throw new RpcError('product is not active.', 400);
     }
-    if (product.on_hand < quantity) {
-      throw new RpcError(`insufficient stock: on hand ${product.on_hand}, requested ${quantity}`, 400);
+    const have = roundQ(product.on_hand);
+    if (have < quantity) {
+      throw new RpcError(`insufficient stock: on hand ${have}, requested ${quantity}`, 400);
     }
 
     db.prepare(`
       UPDATE products
-      SET on_hand = on_hand - ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+      SET on_hand = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
       WHERE id = ?
-    `).run(quantity, productId);
+    `).run(roundQ(product.on_hand - quantity), productId);
 
     let visitServiceId = null;
     if (visitId != null) {
@@ -177,11 +189,15 @@ export function voidDispense(db, args, user) {
       throw new RpcError('cannot void an invoiced line.', 400);
     }
 
+    const stock = db.prepare('SELECT on_hand FROM products WHERE id = ?').get(line.clinic_item_id);
+    if (!stock) {
+      throw new RpcError('product not found.', 400);
+    }
     db.prepare(`
       UPDATE products
-      SET on_hand = on_hand + ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+      SET on_hand = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
       WHERE id = ?
-    `).run(line.quantity, line.clinic_item_id);
+    `).run(roundQ(stock.on_hand + line.quantity), line.clinic_item_id);
 
     db.prepare(`
       INSERT INTO stock_movements (product_id, kind, qty, reference_type, reference_id, created_by)
@@ -226,12 +242,13 @@ export function dispenseAdmissionItem(db, args, user) {
     const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
     if (!product) throw new RpcError('product not found.', 400);
     if (!product.active) throw new RpcError('product is not active.', 400);
-    if (product.on_hand < quantity) {
-      throw new RpcError(`insufficient stock: on hand ${product.on_hand}, requested ${quantity}`, 400);
+    const have = roundQ(product.on_hand);
+    if (have < quantity) {
+      throw new RpcError(`insufficient stock: on hand ${have}, requested ${quantity}`, 400);
     }
 
-    db.prepare(`UPDATE products SET on_hand = on_hand - ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`)
-      .run(quantity, productId);
+    db.prepare(`UPDATE products SET on_hand = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`)
+      .run(roundQ(product.on_hand - quantity), productId);
 
     const unitPrice = product.sale_price;
     const total = round2(unitPrice * quantity);
@@ -262,8 +279,12 @@ export function voidDispensedAdmissionItem(db, args, user) {
     if (line.clinic_item_id == null) throw new RpcError('not a dispensed line.', 400);
     if (line.invoice_item_id != null) throw new RpcError('cannot void an invoiced line.', 400);
 
-    db.prepare(`UPDATE products SET on_hand = on_hand + ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`)
-      .run(line.quantity, line.clinic_item_id);
+    // A missing product leaves nothing to put back (as the old `on_hand + ?` matched no row).
+    const stock = db.prepare('SELECT on_hand FROM products WHERE id = ?').get(line.clinic_item_id);
+    if (stock) {
+      db.prepare(`UPDATE products SET on_hand = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`)
+        .run(roundQ(stock.on_hand + line.quantity), line.clinic_item_id);
+    }
     db.prepare(`
       INSERT INTO stock_movements (product_id, kind, qty, reference_type, reference_id, created_by)
       VALUES (?, 'void', ?, 'admission', ?, ?)
