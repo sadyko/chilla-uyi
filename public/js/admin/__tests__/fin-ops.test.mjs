@@ -26,7 +26,8 @@ class FakeNode {
         const s = this;
         return { contains: (c) => String(s.className).split(/\s+/).includes(c), add() {}, remove() {}, toggle() {} };
     }
-    get isConnected() { return true; }
+    // SALARY_DISPENSE_V1 — в документе ли узел: окно закрыли — его кнопка уже не в документе.
+    get isConnected() { let n = this; while (n) { if (n === document.body) return true; n = n.parentNode; } return false; }
 }
 class FakeText extends FakeNode { constructor(t) { super('#text'); this.nodeType = 3; this._text = String(t); } }
 function mkEl(tag) {
@@ -66,13 +67,17 @@ globalThis.fetch = async (url, opts = {}) => {
     const hi = holds.indexOf(name);
     if (hi > -1) { holds.splice(hi, 1); await new Promise((r) => gates.push(r)); }
     const r = typeof replies[name] === 'function' ? replies[name](body) : replies[name];
+    if (r && r.lost) throw new TypeError('Failed to fetch');   // ответа нет: связь оборвалась
     if (r && 'refuse' in r) {
-        return { ok: false, status: 400, json: async () => ({ error: { code: 'bad_request', message: r.refuse } }), headers: { getSetCookie: () => [] } };
+        return { ok: false, status: r.status || 400, json: async () => ({ error: { code: r.code || 'bad_request', message: r.refuse } }), headers: { getSetCookie: () => [] } };
     }
     return { ok: true, json: async () => ({ data: r ?? {} }), headers: { getSetCookie: () => [] } };
 };
 
-const { renderFinOps, renderFinBalances, renderFinCategories, parseAmount, money } = await import('../views/finance-ops.js?v=fin2');
+const { renderFinOps, renderFinBalances, renderFinCategories } = await import('../views/finance-ops.js?v=fin2');
+// SALARY_DISPENSE_V1 — суммы и деньги — общие у окон «Операций» (finance-shared.js).
+const { parseAmount, money, NO_START: CLIENT_NO_START } = await import('../views/finance-shared.js?v=fin2');
+const { requireStart } = await import('../../../../server/services/finance/ledger.js');
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children || []) all(c, out); return out; };
 const textOf = (n) => all(n).filter((x) => x.tagName !== 'SVG').map((x) => x._text || '').join(' ');
@@ -107,9 +112,14 @@ const ENTRIES = [
 ];
 const LIST = (b) => ({ start_day: '2026-12-01', today: '2026-12-24', truncated: false,
     entries: b.include_voided ? [{ ...ENTRIES[0], id: 6, voided_at: '2026-12-11T10:00:00Z', void_reason: 'ошибка' }, ...ENTRIES] : ENTRIES });
+// FIN_F3 — дата начала учёта: «Операции» спрашивают её раньше списка.
+const NO_START = 'Сначала задайте дату начала на вкладке «Остатки денег».';
+const OPS_SETTINGS = (o = {}) => ({ start_day: '2026-12-01', today: '2026-12-24', openings: { cash_uzs: 0, cash_usd: 0, card: 0, bank: 0 },
+    opening_rate: null, start_locked: null, ...o });
 function reset() {
     calls.length = 0;
     for (const k of Object.keys(replies)) delete replies[k];
+    replies.fin_settings_get = OPS_SETTINGS();
     replies.fin_entries_list = LIST;
     replies.fin_categories_list = { categories: CATS, report_lines: [] };
     replies.fx_rate_for = (b) => ({ day: b.day, rate: { day: b.day, buy: 12000 }, stale: false });
@@ -152,7 +162,7 @@ test('parseAmount: сумы — до двух знаков, доллары — �
 
 test('операции: список и статьи загружены; свои кнопки; «Отменить» нет у смены и остатка на начало', async () => {
     const root = await opsTab();
-    assert.deepEqual(calls.map(([n, b]) => [n, b]), [['fin_entries_list', {}], ['fin_categories_list', {}]]);
+    assert.deepEqual(calls.map(([n, b]) => [n, b]), [['fin_settings_get', {}], ['fin_entries_list', {}], ['fin_categories_list', {}]]);
     for (const act of ['income', 'expense', 'transfer']) assert.ok(byAttr(root, 'data-act', act), act);
     const ids = all(root).filter((n) => n.tagName === 'TR' && n.attrs['data-row']).map((n) => n.attrs['data-row']);
     assert.deepEqual(ids, ['5', '4', '3', '2', '1']);
@@ -170,6 +180,7 @@ test('операции: фильтры уходят на сервер; отме�
     place.value = 'cash:USD'; fire(place, 'change'); await tick();
     assert.deepEqual(calls.at(-1), ['fin_entries_list', { account: 'cash', currency: 'USD' }]);
     assert.equal(named('fin_categories_list').length, 0, 'статьи второй раз не грузятся');
+    assert.equal(named('fin_settings_get').length, 0, 'FIN_F3 — дата начала уже есть: второй раз её не спрашиваем');
     const voided = byAttr(root, 'data-filter', 'voided');
     voided.checked = true; fire(voided, 'change'); await tick();
     assert.deepEqual(calls.at(-1), ['fin_entries_list', { account: 'cash', currency: 'USD', include_voided: true }]);
@@ -265,6 +276,59 @@ test('отказ сервера: окно остаётся, ошибка вид�
     fire(save, 'click'); await tick();
     assert.equal(calls.length, 0);
     closeModals();
+});
+
+// SALARY_DISPENSE_V1 — окно закрыли, пока шла проверка (dry_run): человек передумал —
+// записи нет и сообщения нет (то же правило, что у «Выдать зарплату», entrySaver).
+test('окно закрыли во время проверки — записи нет, сообщения нет', async () => {
+    const root = await opsTab();
+    const m = await openForm(root, 'expense');
+    byAttr(m, 'data-field', 'amount').value = '1000';
+    byAttr(m, 'data-field', 'category').value = '21';
+    hold('fin_entry_create');
+    const toasts = () => document.body.children.filter((n) => n.attrs.id === 'toast').length;
+    const before = toasts();
+    calls.length = 0;
+    fire(byAttr(m, 'data-act', 'save'), 'click'); await tick();
+    fire(all(m).find((n) => n.className === 'modal-close'), 'click');
+    assert.equal(modal(), undefined);
+    release(); await tick(); await tick();
+    assert.deepEqual(named('fin_entry_create').map(([, b]) => !!b.dry_run), [true], 'только проверка');
+    assert.equal(toasts(), before);
+});
+
+// SALARY_DISPENSE_V1 — ответ на запись потерялся: не «TypeError: Failed to fetch», а что
+// делать; окно на месте. Ответ сервера с кодом — его текст, как раньше.
+test('связь прервалась при записи — «Проверьте «Операции»», окно на месте; ответ с кодом — его текст', async () => {
+    const { STRINGS } = await import('../i18n-strings.js?v=fin2');
+    const { setLang } = await import('../i18n.js');
+    const LOST = 'Связь прервалась. Проверьте «Операции»: операция могла записаться.';
+    window.dispatchEvent ??= () => {};   // setLang() сообщает окну о смене языка
+    for (const lang of ['ru', 'en', 'uz']) {
+        setLang(lang);
+        try {
+            const root = await opsTab();
+            const m = await openForm(root, 'expense');
+            byAttr(m, 'data-field', 'amount').value = '1000';
+            byAttr(m, 'data-field', 'category').value = '21';
+            replies.fin_entry_create = (b) => (b.dry_run ? { dry_run: true, negative: [], implied_rate: null, rate_warning: null } : { lost: true });
+            fire(byAttr(m, 'data-act', 'save'), 'click'); await tick(); await tick();
+            assert.equal(lastToast()._text, lang === 'ru' ? LOST : STRINGS[LOST][lang], lang);
+            assert.equal(lastToast().dataset.kind, 'fail');
+            assert.equal(modal(), m, 'окно на месте');
+            closeModals();
+        } finally { setLang('ru'); }
+    }
+    for (const reply of [{ refuse: 'RPC failed.', code: 'internal', status: 500 }, { refuse: 'Login required.', code: 'unauthorized', status: 401 }]) {
+        const root = await opsTab();
+        const m = await openForm(root, 'expense');
+        byAttr(m, 'data-field', 'amount').value = '1000';
+        byAttr(m, 'data-field', 'category').value = '21';
+        replies.fin_entry_create = (b) => (b.dry_run ? { dry_run: true, negative: [], implied_rate: null, rate_warning: null } : reply);
+        fire(byAttr(m, 'data-act', 'save'), 'click'); await tick(); await tick();
+        assert.equal(lastToast()._text, reply.refuse, reply.code);
+        closeModals();
+    }
 });
 
 test('«⇄ Перевод»: в сумах — одна сумма, курс виден; обмен в Кассе — обе суммы и курс', async () => {
@@ -428,12 +492,46 @@ test('«Отменить»: причина обязательна; перево�
     assert.equal(modal(), undefined);
 });
 
-test('операции до даты начала: текст сервера вместо списка', async () => {
+// FIN_F3 — подсказка без даты начала — одна на «Операции» и «Сверку смен» (finance-shared.js)
+// и слово в слово та, что сервер шлёт отказом (requireStart): экран без запроса и экран с
+// отказом читаются одинаково.
+test('NO_START экрана — тот же текст, что у отказа requireStart на сервере', () => {
+    const noStartDb = { prepare: () => ({ get: () => ({ start_day: null }) }) };
+    let message = null;
+    try { requireStart(noStartDb); } catch (e) { message = e.message; }
+    assert.equal(CLIENT_NO_START, message);
+    assert.equal(CLIENT_NO_START, NO_START);
+});
+
+// FIN_F3 — до даты начала fin_entries_list отказал бы (400 в консоли браузера): его не зовём,
+// на экране — тот же текст, что прислал бы сервер.
+test('операции до даты начала: списка не просим — та же подсказка, отказа в консоли нет', async () => {
     reset();
-    replies.fin_entries_list = { refuse: 'Сначала задайте дату начала на вкладке «Остатки денег».' };
+    replies.fin_settings_get = OPS_SETTINGS({ start_day: null });
+    replies.fin_entries_list = { refuse: NO_START };   // так ответил бы сервер
     const root = mkEl('div');
     await renderFinOps(root);
-    assert.equal(flat(textOf(root)), 'Сначала задайте дату начала на вкладке «Остатки денег».');
+    assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get'], 'ни fin_entries_list, ни статей');
+    assert.equal(flat(textOf(root)), NO_START);
+    assert.ok(byAttr(root, 'data-nostart', '1'));
+});
+
+test('операции: дату начала не узнали — текст сервера; списка не просим', async () => {
+    reset();
+    replies.fin_settings_get = { refuse: 'Раздел «Финансы» вам не выдан.', status: 403, code: 'forbidden' };
+    const root = mkEl('div');
+    await renderFinOps(root);
+    assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get']);
+    assert.equal(flat(textOf(root)), 'Раздел «Финансы» вам не выдан.');
+});
+
+test('операции: дата есть, а список всё же отказал — текст сервера, как раньше', async () => {
+    reset();
+    replies.fin_entries_list = { refuse: NO_START };
+    const root = mkEl('div');
+    await renderFinOps(root);
+    assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get', 'fin_entries_list', 'fin_categories_list']);
+    assert.equal(flat(textOf(root)), NO_START);
 });
 
 test('операции: опоздавший ответ не затирает новый фильтр', async () => {
@@ -578,7 +676,7 @@ test('«Финансы»: вкладки «Операции», «Остатки 
     assert.deepEqual(tabs.at(-1), ['fx', 'Курс доллара']);
     const active = all(root).filter((n) => n.tagName === 'BUTTON' && n.attrs['data-tab'] && String(n.className).includes('active'));
     assert.deepEqual(active.map((n) => n.attrs['data-tab']), ['ops'], 'открыт на «Операциях»');
-    assert.equal(calls[0][0], 'fin_entries_list');
+    assert.deepEqual(calls.slice(0, 2).map(([n]) => n), ['fin_settings_get', 'fin_entries_list']);
     calls.length = 0;
     fire(all(root).find((n) => n.attrs && n.attrs['data-tab'] === 'fx'), 'click'); await tick();
     assert.equal(calls[0][0], 'fx_rates_month');

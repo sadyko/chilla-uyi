@@ -48,7 +48,7 @@ import { partnerBotGet, partnerBotSave, partnerBotTest, partnerBotLinkRevoke } f
 import { fxRateFor, fxRatesList, fxRateSet, fxFetchNow, fxSettingsSave, fxRatesMonth } from './fx-rates.js';   // FX_RATE_V1, FX_DESK_V1
 import { finSettingsGet, finStartSet, finOpeningsSave, finCategoriesList, finCategorySave, finEntriesList, finEntryCreate, finEntryVoid, finBalances, finCounterparties } from './finance.js';   // FIN_LEDGER_V1
 import { finShiftsList, finShiftGet, finShiftReconcile, tillCategories } from './finance-shifts.js';   // FIN_SHIFT_V1
-import { payrollMonthGet, payrollFill, payrollLineSave, payrollConfirm, payrollReopen, payrollPayoutCreate, payrollTermsSet, payrollLogList } from './payroll.js';   // PAYROLL_V1
+import { payrollMonthGet, payrollFill, payrollLineSave, payrollConfirm, payrollReopen, payrollPayoutCreate, payrollPayoutsCreate, payrollTermsSet, payrollLogList } from './payroll.js';   // PAYROLL_V1
 import { finReport } from './finance-reports.js';   // FIN_REPORTS_V1 — «Финансы → Отчёты»
 import { appVersion } from './app-version.js';   // APP_VERSION_V1 — «Версия X»
 
@@ -263,6 +263,7 @@ export const RPC = {
   payroll_confirm:                (db, args, user) => payrollConfirm(db, args, user),
   payroll_reopen:                 (db, args, user) => payrollReopen(db, args, user),
   payroll_payout_create:          (db, args, user) => payrollPayoutCreate(db, args, user),
+  payroll_payouts_create:         (db, args, user) => payrollPayoutsCreate(db, args, user),   // SALARY_DISPENSE_V1 — «Выдать зарплату»
   payroll_terms_set:              (db, args, user) => payrollTermsSet(db, args, user),
   payroll_log_list:               (db, args, user) => payrollLogList(db, args, user),   // PAYROLL_LOG_V1 — «История»
   // FIN_REPORTS_V1 — «Финансы → Отчёты»: шесть видов отчёта, только admin и finance (requireFin внутри).

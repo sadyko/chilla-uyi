@@ -555,6 +555,13 @@ patient could then spend it or have it refunded. Before going back with
 works in 1.3.0, do not attach them. After returning to 1.3.1 they are cancelled
 again by themselves, unless someone attached one in 1.3.0.
 
+**Back from 1.3.2 to 1.3.1.** 1.3.2 adds no migration. A payout from Банк
+made in 1.3.2 stays an ordinary Банк expense in 1.3.1's «Операции», «Остатки
+денег» and reports, and «Осталось» in «Зарплата» still counts it. Only «Зарплата»
+shows it as «bank», in the «Откуда» column and in «История», and 1.3.1 cannot
+make new payouts from Банк or several at once. «История» entries written in 1.3.2 also
+store the line's currency; 1.3.1 ignores that field.
+
 So every migration must leave the database usable by the previous version:
 
 - **Add, do not change.** Add tables and columns. A new column must allow NULL

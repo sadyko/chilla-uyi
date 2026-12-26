@@ -1,12 +1,8 @@
-Fixes from the whole-app review.
+«Выдать зарплату» and payouts from Банк.
 
-- Cashier: a deposit taken without a patient can be cancelled («Отменить» in «Депозиты без пациента»). «Касса за месяц» shows these deposits.
-- Reports: deposits no longer count as revenue. The «Отчёт владельца» chart matches its totals. In «Зарплата» an overpayment no longer lowers «Осталось».
-- Visits and inpatient: discounts and the payer's share reach the patient's invoice correctly.
-- Lab: «Сохранить всё» no longer reopens issued results.
-- Stock: a count is refused if stock changed after its sheet was made; make a new sheet.
-- Telegram bot: a shared phone number is confirmed. Debt broadcasts go only to patients with their own unpaid invoice.
-- Settings: a re-import no longer blanks existing records. 9-digit phone numbers get +998.
-- More screens in English and Uzbek.
+- «Финансы → Операции» has a new button «Выдать зарплату»: pay one or several employees at once, «Заработная плата» or «Аванс», from «Касса, сум», «Касса, $», «Карта» or «Банк». «Заработная плата» fills in what is left to pay; «Аванс» has «Всем одинаково». All payouts are written together or none. Pressing «Выплатить» twice does not pay twice. If the connection drops, check «Операции» before paying again.
+- «Зарплата → + Выплата» can pay from Банк. Карта and Банк pay in сум only; dollars only from Касса. The rate field no longer shows for a сум payout of a сум salary.
+- «Зарплата → История» shows amounts with their currency.
+- «Операции» and «Сверка смен» no longer send a failing request before the start date is set.
 
-Back on 1.3.0: a deposit cancelled in 1.3.1 shows again in «Депозиты без пациента». Do not attach it.
+Back on 1.3.1: a payout from Банк shows as «bank» in «Зарплата»; the amounts stay right.

@@ -9,7 +9,10 @@
 //     «нет курса», а не выдуманное число, и месяц не подтвердить;
 //   • подтверждённый месяц хранит свои суммы и курс: правка курса задним числом
 //     ничего не меняет;
-//   • выплата — операция fin_entries (payout) со своим курсом;
+//   • выплата — операция fin_entries (payout) со своим курсом; из Кассы, с Карты
+//     или из Банка, доллары — только из Кассы;
+//   • «Выдать зарплату» (payroll_payouts_create) — несколько выплат одним разом
+//     по тем же правилам: всё или ничего, отказ называет сотрудника;
 //   • «Условия» меняют ровно пять полей сотрудника и ничего больше.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,10 +22,10 @@ import { today } from '../domain/day.js';
 import { doctorSalaryDetail } from './reports.js';
 import { salesKpiReport } from './sales-kpi.js';
 import { fxRateSet } from './fx-rates.js';
-import { voidEntries } from '../finance/ledger.js';
+import { voidEntries, insertEntry } from '../finance/ledger.js';
 import {
   payrollMonthGet, payrollFill, payrollLineSave, payrollConfirm, payrollReopen,
-  payrollPayoutCreate, payrollTermsSet,
+  payrollPayoutCreate, payrollPayoutsCreate, payrollTermsSet,
 } from './payroll.js';
 
 const ADMIN = { id: 1, role: 'admin', extra_roles: [] };
@@ -111,6 +114,7 @@ function typicalMonth(db, m) {
 }
 
 const status = (fn) => { try { fn(); } catch (e) { return [e.status, e.message]; } return null; };
+const PAYOUT_PLACES = 'Зарплату выплачивают из Кассы, с Карты или из Банка.';
 const lineOf = (view, id) => view.lines.find((l) => l.employee_id === id);
 const range = (m) => ({ from: m + '-01', to: lastDay(m) });
 
@@ -480,12 +484,13 @@ test('отменённая выплата не считается: «Остал�
   db.close(); db2.close();
 });
 
-test('выплата: правила — $ только из Кассы, курс для другой валюты и для $, Касса или Карта, дата', () => {
+test('выплата: правила — $ только из Кассы, курс для другой валюты и для $, Касса, Карта или Банк, дата', () => {
   const { db, PM, T } = seed({ rate: null });
   const base = { employee_id: EMP.fixed, month: PM, type: 'salary', account: 'cash', currency: 'UZS', amount: 1000, day: PM + '-20' };
   const bad = (o) => status(() => payrollPayoutCreate(db, { ...base, ...o }, FIN));
   assert.deepEqual(bad({ account: 'card', currency: 'USD', amount: 10, rate: 12000 }), [400, 'Доллары бывают только в Кассе.']);
-  assert.deepEqual(bad({ account: 'bank' }), [400, 'Зарплату выплачивают из Кассы или с Карты.']);
+  assert.deepEqual(bad({ account: 'bank', currency: 'USD', amount: 10, rate: 12000 }), [400, 'Доллары бывают только в Кассе.']);
+  assert.deepEqual(bad({ account: 'safe' }), [400, PAYOUT_PLACES]);
   assert.deepEqual(bad({ type: 'loan' }), [400, 'Тип выплаты — аванс, заработная плата или поощрение.']);
   assert.deepEqual(bad({ employee_id: 999 }), [404, 'Сотрудник не найден.']);
   assert.deepEqual(bad({ month: '2026-1' }), [400, 'Месяц — в виде ГГГГ-ММ.']);
@@ -495,6 +500,11 @@ test('выплата: правила — $ только из Кассы, кур�
   assert.deepEqual(bad({ currency: 'USD', amount: 10, rate: 'abc' }), [400, 'Курс — число от 1 000 до 100 000, до двух знаков после запятой.']);
   assert.deepEqual(bad({ currency: 'USD', amount: 10.5, rate: 12000 }), [400, 'Доллары — целое число.']);
   assert.deepEqual(bad({ amount: 0 }), [400, 'Сумма — число больше нуля.']);
+  // порядок отказов: нужен курс → доллары не из Кассы → сумма
+  assert.deepEqual(bad({ account: 'card', currency: 'USD', amount: 0 }), [400, 'Нужен курс доллара: укажите его.']);
+  assert.deepEqual(bad({ account: 'bank', currency: 'USD', amount: 0, rate: 12000 }), [400, 'Доллары бывают только в Кассе.']);
+  assert.deepEqual(bad({ employee_id: EMP.usd, account: 'card', amount: 0 }), [400, 'Нужен курс доллара: укажите его.']);
+  assert.deepEqual(bad({ currency: 'USD', amount: 0, rate: 12000 }), [400, 'Сумма — число больше нуля.']);
   assert.match(bad({ day: addMonth(PM, -1) + '-28' })[1], /раньше даты начала/);
   const next = db.prepare("SELECT date(?, '+1 day') d").get(T).d;
   assert.match(bad({ day: next })[1], /будущ/);
@@ -764,5 +774,369 @@ test('«Условия»: оклад в долларах — целым числ
   assert.equal(terms(EMP.usd).salary_fixed, 600);
   payrollTermsSet(db, { employee_id: EMP.usd, salary_percent: 5 }, FIN);
   assert.equal(db.prepare('SELECT salary_percent FROM users WHERE id = ?').get(EMP.usd).salary_percent, 5);
+  db.close();
+});
+
+// ---- SALARY_DISPENSE_V1 — Банк и «Выдать зарплату» (несколько сотрудников разом) ----
+//
+// «Выдать зарплату» в «Операциях» — те же выплаты, что «+ Выплата» в «Зарплате», по
+// тем же правилам (одна функция на обе), только разом: всё или ничего. Отказ строки
+// начинается с имени сотрудника, неизвестный id — с номера строки.
+
+const BATCH_EMPTY = 'Выберите хотя бы одного сотрудника.';
+const BATCH_TOO_MANY = 'За один раз — не больше 200 сотрудников.';
+const BATCH_BONUS = 'Поощрение выплачивают только на вкладке «Зарплата».';
+const DOCTOR = { id: EMP.pct, role: 'doctor', extra_roles: [] };
+
+const payoutCount = (db) => db.prepare("SELECT COUNT(*) n FROM fin_entries WHERE kind = 'payout'").get().n;
+const payoutLogs = (db) => db.prepare("SELECT user_id, employee_id, month, before_json, after_json FROM payroll_log WHERE action = 'payout' ORDER BY id").all()
+  .map((r) => ({ user_id: r.user_id, employee_id: r.employee_id, month: r.month, before: r.before_json, after: JSON.parse(r.after_json) }));
+const batchOf = (PM, o = {}) => ({ type: 'salary', account: 'cash', currency: 'UZS', month: PM, day: lastDay(PM), ...o });
+
+test('выплата из Банка: операция payout с места «Банк», «Осталось» сотрудника меньше — одной и пакетом', () => {
+  const { db, PM } = seed();
+  payrollFill(db, { month: PM }, FIN);
+  const left = lineOf(payrollMonthGet(db, { month: PM }, FIN), EMP.fixed).left;
+  assert.equal(left, 3000000);
+  const { id } = payrollPayoutCreate(db, { employee_id: EMP.fixed, month: PM, type: 'salary', account: 'bank', currency: 'UZS',
+    amount: 1000000, day: lastDay(PM) }, FIN);
+  assert.deepEqual(db.prepare('SELECT kind, account, currency, direction, amount FROM fin_entries WHERE id = ?').get(id),
+    { kind: 'payout', account: 'bank', currency: 'UZS', direction: 'out', amount: 1000000 });
+  let v = payrollMonthGet(db, { month: PM }, FIN);
+  assert.equal(lineOf(v, EMP.fixed).left, 2000000, '«Осталось» меньше на выплату из Банка');
+  assert.equal(v.payouts.find((p) => p.id === id).account, 'bank', 'в списке выплат — Банк');
+
+  const r = payrollPayoutsCreate(db, batchOf(PM, { account: 'bank', rows: [{ employee_id: EMP.fixed, amount: 500000 }] }), FIN);
+  assert.equal(db.prepare('SELECT account FROM fin_entries WHERE id = ?').get(r.ids[0]).account, 'bank');
+  v = payrollMonthGet(db, { month: PM }, FIN);
+  assert.equal(lineOf(v, EMP.fixed).left, 1500000);
+  db.close();
+});
+
+test('Карта и Банк — только сумы: $ — отказ; другое место — отказ; одной и пакетом', () => {
+  const { db, PM } = seed();
+  const one = (o) => status(() => payrollPayoutCreate(db, { employee_id: EMP.usd, month: PM, type: 'salary', account: 'cash',
+    currency: 'UZS', amount: 1000, day: lastDay(PM), ...o }, FIN));
+  const many = (o) => status(() => payrollPayoutsCreate(db, batchOf(PM, { rows: [{ employee_id: EMP.usd, amount: 10 }], ...o }), FIN));
+  for (const account of ['card', 'bank']) {
+    assert.deepEqual(one({ account, currency: 'USD', amount: 10, rate: 12000 }), [400, 'Доллары бывают только в Кассе.'], account);
+    assert.deepEqual(many({ account, currency: 'USD', rate: 12000 }), [400, 'Доллары бывают только в Кассе.'], 'пакет ' + account + ': общее поле — без имени');
+  }
+  for (const account of ['safe', '', null, undefined, ['cash'], 'Cash']) {
+    assert.deepEqual(one({ account }), [400, PAYOUT_PLACES], JSON.stringify(account));
+    assert.deepEqual(many({ account }), [400, PAYOUT_PLACES], 'пакет ' + JSON.stringify(account));
+  }
+  assert.equal(payoutCount(db), 0, 'отказы ничего не записали');
+  assert.equal(payoutLogs(db).length, 0);
+  db.close();
+});
+
+test('«Выдать зарплату»: трём сотрудникам — три операции и три записи журнала, как у одной выплаты', () => {
+  const { db, PM } = seed();
+  const r = payrollPayoutsCreate(db, batchOf(PM, { note: 'за месяц', rows: [
+    { employee_id: EMP.fixed, amount: 1000000 }, { employee_id: EMP.pct, amount: '250 000,5' }, { employee_id: EMP.mgr, amount: 300000 },
+  ] }), FIN);
+  assert.equal(r.ids.length, 3);
+  assert.deepEqual(Object.keys(r), ['ids', 'month', 'count', 'total', 'currency', 'negative']);
+  assert.deepEqual({ month: r.month, count: r.count, total: r.total, currency: r.currency, negative: r.negative },
+    { month: PM, count: 3, total: 1550000.5, currency: 'UZS', negative: [{ account: 'cash', currency: 'UZS', balance: -1550000.5 }] },
+    'в Кассе было 0 — она ушла в минус, и ответ это говорит');
+  const rows = r.ids.map((id) => db.prepare(`SELECT e.kind, e.account, e.currency, e.direction, e.amount, e.employee_id, e.payroll_month,
+      e.note, e.created_by, e.day, e.rate, c.system_code code FROM fin_entries e JOIN fin_categories c ON c.id = e.category_id WHERE e.id = ?`).get(id));
+  const same = { kind: 'payout', account: 'cash', currency: 'UZS', direction: 'out', payroll_month: PM, note: 'за месяц', created_by: 2,
+    day: lastDay(PM), rate: 12000, code: 'payout_salary' };
+  assert.deepEqual(rows, [
+    { ...same, amount: 1000000, employee_id: EMP.fixed },
+    { ...same, amount: 250000.5, employee_id: EMP.pct },
+    { ...same, amount: 300000, employee_id: EMP.mgr },
+  ], 'строки — в порядке списка, id — тоже');
+  const log = (employee_id, id, amount) => ({ user_id: 2, employee_id, month: PM, before: null,
+    after: { id, type: 'salary', amount, currency: 'UZS', account: 'cash' } });
+  assert.deepEqual(payoutLogs(db), [log(EMP.fixed, r.ids[0], 1000000), log(EMP.pct, r.ids[1], 250000.5), log(EMP.mgr, r.ids[2], 300000)]);
+
+  // Одна выплата пишет журнал так же — запись та же по виду.
+  const single = payrollPayoutCreate(db, { employee_id: EMP.fixedDoc, month: PM, type: 'salary', account: 'cash',
+    currency: 'UZS', amount: 1000, day: lastDay(PM) }, FIN);
+  assert.deepEqual(payoutLogs(db).at(-1), log(EMP.fixedDoc, single.id, 1000));
+  db.close();
+});
+
+test('«Выдать зарплату»: аванс до «Заполнить» — проходит и виден в ведомости', () => {
+  const { db, PM } = seed();
+  const r = payrollPayoutsCreate(db, batchOf(PM, { type: 'advance',
+    rows: [{ employee_id: EMP.fixed, amount: 500000 }, { employee_id: EMP.usd, amount: 1200000 }] }), FIN);
+  assert.equal(r.count, 2);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM payroll_months').get().n, 0, 'месяц не заполняли');
+  const codes = r.ids.map((id) => db.prepare('SELECT c.system_code FROM fin_entries e JOIN fin_categories c ON c.id = e.category_id WHERE e.id = ?').get(id).system_code);
+  assert.deepEqual(codes, ['payout_advance', 'payout_advance']);
+  const v = payrollMonthGet(db, { month: PM }, FIN);
+  assert.deepEqual(vals(lineOf(v, EMP.fixed)), { owed: 0, paid: 500000, left: -500000 });
+  assert.equal(lineOf(v, EMP.usd).paid, 100, '$ оклад: 1 200 000 сум по курсу 12 000 — $100');
+  db.close();
+});
+
+// Курс нужен $ выплате всегда — это про общие поля, отказ без имени. Сумовой выплате
+// он нужен только тому, у кого оклад в $, — это про сотрудника, отказ с его именем.
+test('«Выдать зарплату»: без курса — $ отказ без имени, сумы $ окладу — с именем; с курсом — проходит', () => {
+  const { db, PM } = seed({ rate: null });
+  const usd = (o) => batchOf(PM, { currency: 'USD', rows: [{ employee_id: EMP.usd, amount: 100 }, { employee_id: EMP.fixed, amount: 50 }], ...o });
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, usd({}), FIN)), [400, 'Нужен курс доллара: укажите его.'],
+    '$ выплате курс нужен всегда');
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, usd({ rows: [{ employee_id: EMP.fixed, amount: 50 }] }), FIN)),
+    [400, 'Нужен курс доллара: укажите его.'], '$ сотруднику с окладом в сумах — тоже, и без имени');
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 },
+    { employee_id: EMP.usd, amount: 1000 }] }), FIN)), [400, '«Долларов Тест»: Нужен курс доллара: укажите его.'], 'сумы $ окладу — с именем');
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, usd({ rate: 'abc' }), FIN)),
+    [400, 'Курс — число от 1 000 до 100 000, до двух знаков после запятой.'], 'общий курс — без имени: он не про строку');
+  assert.equal(payoutCount(db), 0);
+  const r = payrollPayoutsCreate(db, usd({ rate: '12 100' }), FIN);
+  assert.deepEqual(r.ids.map((id) => db.prepare('SELECT currency, amount, rate FROM fin_entries WHERE id = ?').get(id)),
+    [{ currency: 'USD', amount: 100, rate: 12100 }, { currency: 'USD', amount: 50, rate: 12100 }]);
+  assert.deepEqual({ total: r.total, currency: r.currency }, { total: 150, currency: 'USD' });
+  db.close();
+});
+
+test('«Выдать зарплату»: одна плохая строка — не записано ничего, отказ называет сотрудника или номер строки', () => {
+  const { db, PM } = seed();
+  const ok = { employee_id: EMP.fixed, amount: 1000 };
+  const bad = (rows, o) => status(() => payrollPayoutsCreate(db, batchOf(PM, { rows, ...o }), FIN));
+  assert.deepEqual(bad([ok, { employee_id: EMP.pct, amount: 0 }, { employee_id: EMP.mgr, amount: 1000 }]),
+    [400, '«Процентов Тест»: Сумма — число больше нуля.']);
+  assert.deepEqual(bad([ok, { employee_id: EMP.pct, amount: 'abc' }]), [400, '«Процентов Тест»: Сумма — число больше нуля.']);
+  assert.deepEqual(bad([ok, { employee_id: EMP.pct }]), [400, '«Процентов Тест»: Сумма — число больше нуля.']);
+  assert.deepEqual(bad([{ employee_id: EMP.usd, amount: 100 }, { employee_id: EMP.fixed, amount: 10.5 }], { currency: 'USD', rate: 12000 }),
+    [400, '«Окладов Тест»: Доллары — целое число.']);
+  assert.deepEqual(bad([ok, { employee_id: 999, amount: 1000 }]), [404, 'Строка 2: Сотрудник не найден.']);
+  assert.deepEqual(bad([ok, { employee_id: String(EMP.pct), amount: 1000 }]), [400, 'Строка 2: Сотрудник не найден.'], 'id — только целое');
+  assert.deepEqual(bad([null, ok]), [400, 'Строка 1: Сотрудник не найден.']);
+  assert.deepEqual(bad([ok, 5]), [400, 'Строка 2: Сотрудник не найден.']);
+  assert.equal(payoutCount(db), 0, 'ни одной операции');
+  assert.equal(payoutLogs(db).length, 0, 'ни одной записи журнала');
+  db.close();
+});
+
+test('«Выдать зарплату»: один сотрудник дважды — отказ с его именем', () => {
+  const { db, PM } = seed();
+  const rows = [{ employee_id: EMP.fixed, amount: 1000 }, { employee_id: EMP.pct, amount: 1000 }, { employee_id: EMP.fixed, amount: 2000 }];
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, batchOf(PM, { rows }), FIN)), [400, '«Окладов Тест»: Сотрудник в списке дважды.']);
+  assert.equal(payoutCount(db), 0);
+  assert.equal(payoutLogs(db).length, 0);
+  db.close();
+});
+
+test('«Выдать зарплату»: в списке от 1 до 200 сотрудников', () => {
+  const { db, PM } = seed();
+  for (const rows of [[], undefined, null, 'x', { employee_id: EMP.fixed, amount: 1 }]) {
+    assert.deepEqual(status(() => payrollPayoutsCreate(db, batchOf(PM, { rows }), FIN)), [400, BATCH_EMPTY], JSON.stringify(rows));
+  }
+  const u = db.prepare("INSERT INTO users (id, username, password_hash, full_name, role, is_active) VALUES (?, ?, 'x', ?, 'nurse', 1)");
+  const many = [];
+  for (let i = 0; i < 201; i++) { u.run(1000 + i, 'n' + i, 'Сотрудник ' + i); many.push({ employee_id: 1000 + i, amount: 1000 }); }
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, batchOf(PM, { rows: many }), FIN)), [400, BATCH_TOO_MANY]);
+  assert.equal(payoutCount(db), 0);
+  const r = payrollPayoutsCreate(db, batchOf(PM, { rows: many.slice(0, 200) }), FIN);
+  assert.deepEqual({ count: r.count, total: r.total }, { count: 200, total: 200000 });
+  assert.equal(payoutCount(db), 200);
+  assert.equal(payoutLogs(db).length, 200);
+  db.close();
+});
+
+test('«Выдать зарплату»: премия — только на вкладке «Зарплата»; неизвестный вид — отказ', () => {
+  const { db, PM } = seed();
+  const rows = [{ employee_id: EMP.fixed, amount: 1000 }];
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, batchOf(PM, { type: 'bonus', rows }), FIN)), [400, BATCH_BONUS]);
+  for (const type of ['loan', '', null, undefined, ['salary']]) {
+    assert.deepEqual(status(() => payrollPayoutsCreate(db, batchOf(PM, { type, rows }), FIN)),
+      [400, 'Тип выплаты — аванс, заработная плата или поощрение.'], JSON.stringify(type));
+  }
+  assert.equal(payoutCount(db), 0);
+  db.close();
+});
+
+test('«Выдать зарплату»: только администратор и финансист — кассиру и врачу 403, без входа 401', () => {
+  const { db, PM } = seed();
+  const call = (u) => payrollPayoutsCreate(db, batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 }] }), u);
+  assert.deepEqual(status(() => call(CASHIER)), [403, 'Раздел «Финансы» вам не выдан.']);
+  assert.deepEqual(status(() => call(DOCTOR)), [403, 'Раздел «Финансы» вам не выдан.']);
+  assert.deepEqual(status(() => call(null)), [401, 'Войдите в систему.']);
+  assert.equal(payoutCount(db), 0, 'отказ ничего не записал');
+  assert.equal(call(CASHIER_FIN).count, 1, 'кассир с доп. ролью «Финансы» — может');
+  assert.equal(call(ADMIN).count, 1);
+  assert.equal(call(FIN).count, 1);
+  // и до даты начала учёта — как у одной выплаты
+  db.prepare('UPDATE fin_settings SET start_day = NULL WHERE id = 1').run();
+  assert.deepEqual(status(() => call(FIN)), [400, 'Сначала задайте дату начала на вкладке «Остатки денег».']);
+  db.close();
+});
+
+test('«Выдать зарплату»: dry_run ничего не пишет и говорит, что Касса уйдёт в минус — как fin_entry_create', () => {
+  const { db, PM } = seed();
+  insertEntry(db, { day: PM + '-01', account: 'cash', currency: 'UZS', direction: 'in', amount: 1000000, kind: 'opening' }, FIN);
+  const rows = [{ employee_id: EMP.fixed, amount: 600000 }, { employee_id: EMP.pct, amount: 500000 }];
+  const logsBefore = db.prepare('SELECT COUNT(*) n FROM payroll_log').get().n;
+  const dry = payrollPayoutsCreate(db, batchOf(PM, { rows, dry_run: true }), FIN);
+  assert.deepEqual(dry, { dry_run: true, negative: [{ account: 'cash', currency: 'UZS', balance: -100000 }], implied_rate: null, rate_warning: null });
+  assert.equal(payoutCount(db), 0, 'dry_run ничего не записал');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM payroll_log').get().n, logsBefore, 'и в журнал тоже');
+  // хватает — минуса нет; Карта (там 0) — в минусе она
+  assert.deepEqual(payrollPayoutsCreate(db, batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000000 }], dry_run: true }), FIN).negative, []);
+  assert.deepEqual(payrollPayoutsCreate(db, batchOf(PM, { account: 'card', rows, dry_run: true }), FIN).negative,
+    [{ account: 'card', currency: 'UZS', balance: -1100000 }]);
+  // dry_run проверяет так же, как настоящая запись
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, batchOf(PM, { rows: [rows[0], { employee_id: EMP.pct, amount: 0 }], dry_run: true }), FIN)),
+    [400, '«Процентов Тест»: Сумма — число больше нуля.']);
+  assert.equal(payoutCount(db), 0);
+  // настоящая запись тоже называет места, ушедшие в минус (как fin_entry_create);
+  // dry_run не true — запись настоящая
+  const fits = payrollPayoutsCreate(db, batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 400000 }] }), FIN);
+  assert.deepEqual({ count: fits.count, negative: fits.negative }, { count: 1, negative: [] });
+  const r = payrollPayoutsCreate(db, batchOf(PM, { rows: [{ employee_id: EMP.pct, amount: 700000 }], dry_run: 'yes' }), FIN);
+  assert.deepEqual({ count: r.count, negative: r.negative }, { count: 1, negative: [{ account: 'cash', currency: 'UZS', balance: -100000 }] });
+  assert.equal(payoutCount(db), 2);
+  db.close();
+});
+
+// SALARY_DISPENSE_V1 — номер запроса (request_id): ответ на «Выплатить» потерялся, человек
+// жмёт ещё раз — тот же номер не платит второй раз, а возвращает записанное. Память — в
+// процессе сервера (не больше 500 номеров, не дольше часа); отказ ничего не запоминает.
+const REQ_BAD = 'Неверный номер запроса.';
+
+test('«Выдать зарплату»: тот же request_id дважды — одна запись и тот же ответ; другой номер — вторая запись', () => {
+  const { db, PM } = seed();
+  const args = batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 }, { employee_id: EMP.pct, amount: 2000 }], request_id: 'req-AAAA_0001' });
+  const first = payrollPayoutsCreate(db, args, FIN);
+  assert.equal(payoutCount(db), 2);
+  const again = payrollPayoutsCreate(db, args, FIN);
+  assert.deepEqual(again, first, 'тот же ответ');
+  assert.equal(payoutCount(db), 2, 'второй раз не записано');
+  assert.equal(payoutLogs(db).length, 2, 'и в журнал тоже');
+  // Проверка без записи номер не трогает: проверяет как обычно и ничего не пишет.
+  const dry = payrollPayoutsCreate(db, { ...args, dry_run: true }, FIN);
+  assert.equal(dry.dry_run, true);
+  assert.equal(payoutCount(db), 2);
+  assert.deepEqual(payrollPayoutsCreate(db, args, FIN), first, 'проверка запомненный ответ не подменила');
+  assert.equal(payoutCount(db), 2);
+  // Номер помнится за тем, кто его прислал: у другого человека тот же номер — новый запрос,
+  // и его запись не затирает запомненное у первого.
+  const admin = payrollPayoutsCreate(db, args, ADMIN);
+  assert.equal(admin.count, 2);
+  assert.equal(payoutCount(db), 4);
+  assert.deepEqual(payrollPayoutsCreate(db, args, ADMIN), admin);
+  assert.equal(payoutCount(db), 4, 'у него — тоже один раз');
+  assert.deepEqual(payrollPayoutsCreate(db, args, FIN), first, 'у первого — его ответ, не чужой');
+  assert.equal(payoutCount(db), 4);
+  const other = payrollPayoutsCreate(db, { ...args, request_id: 'req-AAAA_0002' }, FIN);
+  assert.equal(other.count, 2);
+  assert.notDeepEqual(other.ids, first.ids);
+  assert.equal(payoutCount(db), 6);
+  assert.equal(payoutLogs(db).length, 6);
+  // Без номера — как раньше: каждый вызов пишет.
+  for (const request_id of [undefined, null]) payrollPayoutsCreate(db, { ...args, request_id }, FIN);
+  assert.equal(payoutCount(db), 10);
+  // Номер помнит своя база: в другой его нет.
+  const s2 = seed();
+  assert.equal(payrollPayoutsCreate(s2.db, batchOf(s2.PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 }], request_id: 'req-AAAA_0001' }), FIN).count, 1);
+  assert.equal(payoutCount(s2.db), 1);
+  s2.db.close();
+  db.close();
+});
+
+// Номер — за теми выплатами, с которыми он пришёл: тот же номер с другими полями — 409,
+// ничего не записано (окно так не шлёт: другие поля — новый номер).
+test('«Выдать зарплату»: тот же request_id с другими полями — 409, записи нет; с теми же — запомненный ответ', () => {
+  const { db, PM } = seed();
+  const args = batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 }], request_id: 'same-id-other-args' });
+  const first = payrollPayoutsCreate(db, args, FIN);
+  for (const other of [
+    { ...args, rows: [{ employee_id: EMP.fixed, amount: 2000 }] },
+    { ...args, rows: [{ employee_id: EMP.fixed, amount: 1000 }, { employee_id: EMP.pct, amount: 1000 }] },
+    { ...args, day: PM + '-01' },
+    { ...args, type: 'advance' },
+    { ...args, note: 'другое' },
+  ]) {
+    assert.deepEqual(status(() => payrollPayoutsCreate(db, other, FIN)), [409, REQ_BAD], JSON.stringify(other));
+  }
+  assert.equal(payoutCount(db), 1, 'ничего не записано');
+  // Порядок полей и dry_run: false — те же выплаты.
+  const reordered = Object.fromEntries(Object.entries(args).reverse());
+  assert.deepEqual(payrollPayoutsCreate(db, { ...reordered, dry_run: false }, FIN), first);
+  assert.equal(payoutCount(db), 1);
+  db.close();
+});
+
+test('«Выдать зарплату»: request_id — 8–100 знаков из латиницы, цифр, «-» и «_»; иначе 400 и ничего не записано', () => {
+  const { db, PM } = seed();
+  const call = (request_id, o = {}) => status(() => payrollPayoutsCreate(db, batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 }], request_id, ...o }), FIN));
+  for (const id of ['', 'abcdefg', 'a'.repeat(101), 'has space1', 'номер-12345', 'abc.defgh', 'abcd/efgh', 12345678, {}, ['abcdefgh'], true]) {
+    assert.deepEqual(call(id), [400, REQ_BAD], JSON.stringify(id));
+    assert.deepEqual(call(id, { dry_run: true }), [400, REQ_BAD], 'и у проверки ' + JSON.stringify(id));
+  }
+  assert.equal(payoutCount(db), 0);
+  for (const id of ['abcdefgh', 'a'.repeat(100), '0b8e5c1e-3f7a-4d2b-9c6e-1a2b3c4d5e6f', 'A_b-C_d-0']) {
+    assert.equal(call(id), null, id);
+  }
+  assert.equal(payoutCount(db), 4);
+  db.close();
+});
+
+test('«Выдать зарплату»: отказ с номером ничего не запоминает — повтор с тем же номером пишет, один раз', () => {
+  const { db, PM } = seed();
+  const start = db.prepare('SELECT start_day FROM fin_settings WHERE id = 1').get().start_day;
+  const args = batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 }], request_id: 'retry-after-refusal' });
+  db.prepare('UPDATE fin_settings SET start_day = NULL WHERE id = 1').run();
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, args, FIN)), [400, 'Сначала задайте дату начала на вкладке «Остатки денег».']);
+  db.prepare('UPDATE fin_settings SET start_day = ? WHERE id = 1').run(start);
+  // Отказ строки — тоже ничего не запоминает.
+  assert.deepEqual(status(() => payrollPayoutsCreate(db, { ...args, rows: [{ employee_id: EMP.fixed, amount: 0 }] }, FIN)),
+    [400, '«Окладов Тест»: Сумма — число больше нуля.']);
+  assert.equal(payoutCount(db), 0);
+  const r = payrollPayoutsCreate(db, args, FIN);
+  assert.equal(r.count, 1);
+  assert.deepEqual(payrollPayoutsCreate(db, args, FIN), r);
+  assert.equal(payoutCount(db), 1);
+  db.close();
+});
+
+// Выплаты записаны (транзакция закрыта), а запомнить номер не вышло — ответ всё равно удача.
+// Отказ (500) отпустил бы номер в окне, и следующая попытка с новым номером заплатила бы второй
+// раз. Сбой здесь — structuredClone в rememberRequest: его подменяет тест, кода для теста нет.
+test('«Выдать зарплату»: номер не запомнился — ответ всё равно удача, записано один раз', (t) => {
+  const { db, PM } = seed();
+  const args = batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 }, { employee_id: EMP.pct, amount: 2000 }], request_id: 'remember-fails' });
+  const errors = t.mock.method(console, 'error', () => {});
+  const clone = t.mock.method(globalThis, 'structuredClone', () => { throw new Error('память кончилась'); });
+  let r;
+  try { r = payrollPayoutsCreate(db, args, FIN); } finally { clone.mock.restore(); }
+  assert.equal(clone.mock.callCount(), 1, 'упало именно запоминание ответа');
+  const { ids, negative: _neg, ...rest } = r;
+  assert.equal(ids.length, 2);
+  assert.deepEqual(rest, { month: PM, count: 2, total: 3000, currency: 'UZS' });
+  assert.equal(payoutCount(db), 2, 'записано один раз');
+  assert.equal(payoutLogs(db).length, 2);
+  assert.equal(errors.mock.callCount(), 1, 'сбой виден в журнале сервера');
+  assert.match(errors.mock.calls[0].arguments.join(' '), /payroll_payouts_create.*память кончилась/);
+  db.close();
+});
+
+test('«Выдать зарплату»: номера запросов — не больше 500 и не дольше часа', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { db, PM } = seed();
+  const pay = (request_id) => payrollPayoutsCreate(db, batchOf(PM, { rows: [{ employee_id: EMP.fixed, amount: 1000 }], request_id }), FIN);
+  pay('oldest-request');
+  for (let i = 1; i <= 500; i++) pay('request-' + String(i).padStart(5, '0'));
+  assert.equal(payoutCount(db), 501);
+  pay('request-00500');
+  pay('request-00001');
+  assert.equal(payoutCount(db), 501, 'последние 500 помнит');
+  pay('oldest-request');
+  assert.equal(payoutCount(db), 502, 'самый старый забыт — пишет снова');
+  // Час: через 59 минут помнит, через 61 — нет.
+  pay('hour-request');
+  t.mock.timers.tick(59 * 60 * 1000);
+  pay('hour-request');
+  assert.equal(payoutCount(db), 503);
+  t.mock.timers.tick(2 * 60 * 1000);
+  pay('hour-request');
+  assert.equal(payoutCount(db), 504, 'старше часа — забыт');
   db.close();
 });

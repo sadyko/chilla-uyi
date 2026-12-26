@@ -61,14 +61,14 @@ globalThis.localStorage = window.localStorage;
 globalThis.MutationObserver = class { observe() {} disconnect() {} };
 
 // Переключатели заглушки на один тест; open() возвращает их к обычным.
-const opt = { noStart: false, card10: 'UZS' };
+const opt = { noStart: false, card10: 'UZS', card15: 'UZS' };
 const EMPS = () => [
     { id: 14, full_name: 'Долларов Тест', role: 'doctor', active: true, salary_type: 'fix_plus_kpi', salary_fixed: 500,
         salary_currency: 'USD', salary_percent: 0, kpi_links: ['consultations'] },
     { id: 10, full_name: 'Окладов Тест', role: 'nurse', active: true, salary_type: 'fixed', salary_fixed: 3000000,
         salary_currency: opt.card10, salary_percent: 0, kpi_links: [] },
     { id: 15, full_name: 'Ушедший Тест', role: 'doctor', active: false, salary_type: 'percentage', salary_fixed: 0,
-        salary_currency: 'UZS', salary_percent: 0, kpi_links: [] },
+        salary_currency: opt.card15, salary_percent: 0, kpi_links: [] },
 ];
 const line = (o) => ({ active: true, filled: true, fixed_amount: 0, service_fees_uzs: 0, sales_kpi_uzs: 0, bonus: 0, deduction: 0,
     note: '', owed_no_rate: false, paid: 0, paid_no_rate: false, ...o });
@@ -99,7 +99,8 @@ const DEC = () => month({
             service_fees_uzs: 60000, owed: null, owed_no_rate: true, left: null }),
         line({ employee_id: 10, full_name: 'Окладов Тест', salary_type: 'fixed', currency: 'UZS', fixed_amount: 3000000,
             bonus: 200000, note: 'за ночные', owed: 3200000, paid: 1000000, left: 2200000 }),
-        line({ employee_id: 15, full_name: 'Ушедший Тест', active: false, filled: false, salary_type: 'percentage', currency: 'UZS',
+        // Строки нет (только выплаты) — валюта карточки, как у сервера.
+        line({ employee_id: 15, full_name: 'Ушедший Тест', active: false, filled: false, salary_type: 'percentage', currency: opt.card15,
             owed: 0, paid: 50000, left: -50000 }),
     ],
     payouts: [
@@ -107,6 +108,15 @@ const DEC = () => month({
             amount: 1000000, rate: null, note: '' },
         { id: 8, day: '2026-12-05', employee_id: 15, full_name: 'Ушедший Тест', type: 'bonus', account: 'card', currency: 'UZS',
             amount: 50000, rate: 12000, note: 'расчёт' },
+        // SALARY_DISPENSE_V1 — из Банка; PAYROLL_F5 — курс у выплат, где есть доллары:
+        // сумы человеку с окладом в $ (9) и $ человеку с окладом в сумах (11).
+        { id: 9, day: '2026-12-12', employee_id: 14, full_name: 'Долларов Тест', type: 'salary', account: 'bank', currency: 'UZS',
+            amount: 600000, rate: 12050, note: '' },
+        { id: 11, day: '2026-12-15', employee_id: 10, full_name: 'Окладов Тест', type: 'advance', account: 'cash', currency: 'USD',
+            amount: 100, rate: 12050, note: '' },
+        // Курс нужен (сумы окладу в $), а его нет — «—», не пусто.
+        { id: 12, day: '2026-12-16', employee_id: 14, full_name: 'Долларов Тест', type: 'bonus', account: 'card', currency: 'UZS',
+            amount: 30000, rate: null, note: '' },
     ],
     employees: EMPS(),
 });
@@ -162,7 +172,8 @@ const LOG = () => [
     { id: 10, at: '2026-12-23T09:05:00Z', ...FIN, employee_id: 2, employee_name: 'Финансист Тестов', month: null, action: 'terms',
         before: T(), after: T({ salary_fixed: 3500000 }), self: true },
     { id: 9, at: '2026-12-23T08:30:00Z', ...FIN, employee_id: 10, employee_name: 'Окладов Тест', month: '2026-12', action: 'line',
-        before: { bonus: 0, deduction: 0, note: '' }, after: { bonus: 200000, deduction: 0, note: 'за ночные' }, self: false },
+        before: { bonus: 0, deduction: 0, note: '' }, after: { bonus: 200000, deduction: 0, note: 'за ночные' }, self: false,
+        line_currency: 'UZS' },
     { id: 8, at: '2026-12-02T10:00:00Z', ...FIN, employee_id: null, employee_name: null, month: '2026-11', action: 'confirm',
         before: null, after: { rate: 12000, owed: { UZS: 0, USD: 505 } }, self: false },
     { id: 7, at: '2026-12-10T06:00:00Z', ...FIN, employee_id: 10, employee_name: 'Окладов Тест', month: '2026-12', action: 'payout',
@@ -172,7 +183,19 @@ const LOG = () => [
     { id: 5, at: '2026-12-01T08:00:00Z', ...FIN, employee_id: null, employee_name: null, month: '2026-12', action: 'fill',
         before: null, after: { lines: 3 }, self: false },
     { id: 4, at: '2026-11-20T08:00:00Z', ...ADM, employee_id: 14, employee_name: 'Долларов Тест', month: null, action: 'card',
-        before: T({ salary_currency: 'UZS' }), after: T({ salary_currency: 'USD' }), self: false },
+        before: T({ salary_currency: 'UZS' }), after: T({ salary_currency: 'USD', salary_fixed: 500 }), self: false },
+    // PAYROLL_F5 — правки строки. Новые записи несут валюту каждой стороны (currency):
+    // премию в $ обнулили, оклад перевели на сумы и заполнили снова — строка теперь в
+    // сумах (line_currency), а запись — в $. В старых записях валюты нет — валюта строки
+    // того месяца (line_currency): ноябрьская строка Окладова — в $, хотя карточка в
+    // сумах и ноября на экране нет; у октябрьской записи Долларова строки нет — null.
+    { id: 3, at: '2026-11-18T08:00:00Z', ...FIN, employee_id: 10, employee_name: 'Окладов Тест', month: '2026-12', action: 'line',
+        before: { bonus: 100, deduction: 50, note: '', currency: 'USD' }, after: { bonus: 0, deduction: 0, note: '', currency: 'USD' },
+        self: false, line_currency: 'UZS' },
+    { id: 2, at: '2026-11-17T08:00:00Z', ...FIN, employee_id: 10, employee_name: 'Окладов Тест', month: '2026-11', action: 'line',
+        before: { bonus: 0, deduction: 50, note: '' }, after: { bonus: 0, deduction: 0, note: '' }, self: false, line_currency: 'USD' },
+    { id: 1, at: '2026-10-17T08:00:00Z', ...FIN, employee_id: 14, employee_name: 'Долларов Тест', month: '2026-10', action: 'line',
+        before: { bonus: 0, deduction: 0, note: '' }, after: { bonus: 7000, deduction: 0, note: '' }, self: false, line_currency: null },
 ];
 const logReply = (b) => {
     const rest = LOG().filter((r) => (!b.employee_id || r.employee_id === b.employee_id) && (!b.before_id || r.id < b.before_id));
@@ -244,7 +267,7 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 window.easymed = { state: { user: { id: 2, role: 'finance', extra_roles: [] } } };
 
 async function open(o = {}) {
-    Object.assign(opt, { noStart: false, card10: 'UZS' }, o);
+    Object.assign(opt, { noStart: false, card10: 'UZS', card15: 'UZS' }, o);
     for (const k of Object.keys(edits)) delete edits[k];
     calls.length = 0;
     document.body.children.length = 0;
@@ -290,8 +313,16 @@ test('текущий месяц: заголовок ‹ ›, статус, ку�
     assert.equal(byAttr(root, 'data-overpaid', 'USD'), undefined);
     assert.match(flat(textOf(root)), /Нет курса доллара за месяц: впишите курс на вкладке «Курс доллара»\./);
 
-    assert.match(flat(textOf(byAttr(root, 'data-payout', '7'))), /^10\.12\.2026 Окладов Тест Аванс Касса 1 000 000 сум — Отменить$/);
-    assert.match(flat(textOf(byAttr(root, 'data-payout', '8'))), /^05\.12\.2026 Ушедший Тест Поощрение Карта 50 000 сум 12 000 расчёт Отменить$/);
+    // PAYROLL_F5 — курс только там, где есть доллары: сумы сумовому окладу — пустая
+    // ячейка, даже если сервер записал курс дня (8).
+    assert.match(flat(textOf(byAttr(root, 'data-payout', '7'))), /^10\.12\.2026 Окладов Тест Аванс Касса 1 000 000 сум Отменить$/);
+    assert.match(flat(textOf(byAttr(root, 'data-payout', '8'))), /^05\.12\.2026 Ушедший Тест Поощрение Карта 50 000 сум расчёт Отменить$/);
+    assert.match(flat(textOf(byAttr(root, 'data-payout', '9'))), /^12\.12\.2026 Долларов Тест Заработная плата Банк 600 000 сум 12 050 Отменить$/,
+        'из Банка — «Банк»; сумы окладу в $ — с курсом');
+    assert.match(flat(textOf(byAttr(root, 'data-payout', '11'))), /^15\.12\.2026 Окладов Тест Аванс Касса \$100 12 050 Отменить$/,
+        'выплата в $ — с курсом');
+    assert.match(flat(textOf(byAttr(root, 'data-payout', '12'))), /^16\.12\.2026 Долларов Тест Поощрение Карта 30 000 сум — Отменить$/,
+        'курс нужен, а его нет — «—»');
     assert.ok(btn(root, /^Заполнить$/));
     assert.ok(btn(root, /^Подтвердить месяц$/));
     assert.equal(btn(root, /^Открыть снова$/), undefined);
@@ -480,7 +511,7 @@ test('правки строк идут очередью: ни одна не те
     } finally { unhold(); }
 });
 
-test('«+ Выплата»: сотрудник, месяц, тип, Касса/Карта, валюта, сумма, дата; курс — только когда нужен', async () => {
+test('«+ Выплата»: сотрудник, месяц, тип, Касса/Карта/Банк, валюта, сумма, дата; курс — только когда нужен', async () => {
     const root = await open();
     calls.length = 0;
     click(btn(root, /^\+ Выплата$/)); await tick();
@@ -494,7 +525,8 @@ test('«+ Выплата»: сотрудник, месяц, тип, Касса/�
     assert.equal(ctl(m, 'Месяц').attrs.max, '2026-12');
     assert.equal(ctl(m, 'Дата').value, '2026-12-23');
     assert.deepEqual(ctl(m, 'Тип выплаты').children.map((o) => flat(textOf(o))), ['Аванс', 'Заработная плата', 'Поощрение']);
-    assert.deepEqual(ctl(m, 'Откуда').children.map((o) => flat(textOf(o))), ['Касса', 'Карта']);
+    assert.deepEqual(ctl(m, 'Откуда').children.map((o) => [o.attrs.value, flat(textOf(o))]),
+        [['cash', 'Касса'], ['card', 'Карта'], ['bank', 'Банк']]);
 
     // Без сотрудника — не уходит.
     calls.length = 0;
@@ -504,6 +536,11 @@ test('«+ Выплата»: сотрудник, месяц, тип, Касса/�
 
     // Оклад в сумах, выплата в сумах — курса нет в форме и в запросе.
     emp.value = '10'; fire(emp, 'change');
+    assert.equal(fieldOf(m, 'Курс').style.display, 'none');
+    // PAYROLL_F5 — доллары сумовому окладу: курс нужен; снова сумы — поле прячется.
+    ctl(m, 'Валюта').value = 'USD'; fire(ctl(m, 'Валюта'), 'change');
+    assert.equal(fieldOf(m, 'Курс').style.display, '', 'выплата в $ — нужен курс');
+    ctl(m, 'Валюта').value = 'UZS'; fire(ctl(m, 'Валюта'), 'change');
     assert.equal(fieldOf(m, 'Курс').style.display, 'none');
     ctl(m, 'Тип выплаты').value = 'salary';
     ctl(m, 'Сумма').value = ' 1 500 000 ';
@@ -534,6 +571,14 @@ test('«+ Выплата» в $ сотруднику с окладом в $: к�
     assert.equal(ctl(m, 'Валюта').disabled, true);
     ctl(m, 'Откуда').value = 'cash'; fire(ctl(m, 'Откуда'), 'change');
     assert.equal(ctl(m, 'Валюта').disabled, false);
+    // SALARY_DISPENSE_V1 — Банк, как Карта: только сумы; курс остаётся — оклад в $.
+    ctl(m, 'Валюта').value = 'USD'; fire(ctl(m, 'Валюта'), 'change');
+    ctl(m, 'Откуда').value = 'bank'; fire(ctl(m, 'Откуда'), 'change');
+    assert.equal(ctl(m, 'Валюта').value, 'UZS', 'из Банка — только сумы');
+    assert.equal(ctl(m, 'Валюта').disabled, true);
+    assert.equal(rateField.style.display, '', 'сумы окладу в $ — курс нужен и из Банка');
+    ctl(m, 'Откуда').value = 'cash'; fire(ctl(m, 'Откуда'), 'change');
+    assert.equal(ctl(m, 'Валюта').disabled, false);
     ctl(m, 'Валюта').value = 'USD'; fire(ctl(m, 'Валюта'), 'change');
     ctl(m, 'Месяц').value = '2026-11'; fire(ctl(m, 'Месяц'), 'change');
     ctl(m, 'Сумма').value = '200';
@@ -552,16 +597,37 @@ test('«+ Выплата» в $ сотруднику с окладом в $: к�
     } finally { setError('payroll_payout_create'); }
 });
 
+test('«+ Выплата» из Банка: account bank, сумы; сумовому окладу курса нет ни в форме, ни в запросе', async () => {
+    const root = await open();
+    click(btn(root, /^\+ Выплата$/)); await tick();
+    const m = modal('payout');
+    ctl(m, 'Сотрудник').value = '10'; fire(ctl(m, 'Сотрудник'), 'change');
+    ctl(m, 'Откуда').value = 'bank'; fire(ctl(m, 'Откуда'), 'change');
+    assert.equal(ctl(m, 'Валюта').disabled, true);
+    assert.equal(fieldOf(m, 'Курс').style.display, 'none');
+    ctl(m, 'Тип выплаты').value = 'salary';
+    ctl(m, 'Сумма').value = '2 000 000';
+    calls.length = 0;
+    click(byAttr(m, 'data-save', '1')); await tick();
+    assert.deepEqual(calls[0], ['payroll_payout_create', { employee_id: 10, month: '2026-12', type: 'salary', account: 'bank',
+        currency: 'UZS', amount: '2 000 000', day: '2026-12-23', note: '' }]);
+    assert.equal(lastToast()._text, 'Выплата записана');
+});
+
 test('«+ Выплата»: валюта оклада — из строки месяца, как у сервера; месяц — тот, что на экране', async () => {
     // Карточку перевели на $ после «Заполнить»: декабрьская строка — в сумах.
-    const root = await open({ card10: 'USD' });
+    const root = await open({ card10: 'USD', card15: 'USD' });
+    // PAYROLL_F5 — и в таблице выплат: валюта оклада — строки месяца (сумы), курса нет;
+    // у кого строки нет (только выплаты) — валюта карточки ($): курс есть.
+    assert.match(flat(textOf(byAttr(root, 'data-payout', '7'))), /^10\.12\.2026 Окладов Тест Аванс Касса 1 000 000 сум Отменить$/);
+    assert.match(flat(textOf(byAttr(root, 'data-payout', '8'))), /^05\.12\.2026 Ушедший Тест Поощрение Карта 50 000 сум 12 000 расчёт Отменить$/);
     click(btn(root, /^\+ Выплата$/)); await tick();
     const m = modal('payout');
     const rateField = fieldOf(m, 'Курс');
     ctl(m, 'Сотрудник').value = '10'; fire(ctl(m, 'Сотрудник'), 'change');
     assert.equal(rateField.style.display, 'none', 'декабрь заполнен в сумах — сумам курс не нужен');
     ctl(m, 'Месяц').value = '2026-11'; fire(ctl(m, 'Месяц'), 'change');
-    assert.equal(rateField.style.display, '', 'в ноябре строки нет — валюта карточки ($): нужен курс');
+    assert.equal(rateField.style.display, '', 'ноября на экране нет — валюта оклада экрану неизвестна: курс показан');
     ctl(m, 'Сумма').value = '100000';
     calls.length = 0;
     click(byAttr(m, 'data-save', '1')); await tick();
@@ -572,6 +638,37 @@ test('«+ Выплата»: валюта оклада — из строки ме
     click(btn(root, /^\+ Выплата$/)); await tick();
     assert.equal(ctl(modal('payout'), 'Месяц').value, '2026-11');
     assert.equal(ctl(modal('payout'), 'Месяц').attrs.max, '2026-12');
+});
+
+// PAYROLL_F5 — месяц окна не тот, что на экране: строк того месяца экран не знает, и
+// валюта оклада неизвестна (у сервера — строка того месяца или карточка). Поле курса
+// показано с курсом дня, и курс уходит: сервер решит, нужен ли он. Подсказка «Курс
+// нужен» — только когда он нужен наверняка.
+test('«+ Выплата» за месяц не на экране: валюта оклада неизвестна — курс показан и уходит, подсказки «нужен» нет', async () => {
+    const root = await open();   // карточка Окладова — в сумах
+    click(btn(root, /^\+ Выплата$/)); await tick();
+    const m = modal('payout');
+    const rateField = fieldOf(m, 'Курс');
+    const hint = all(m).find((n) => n.className === 'muted' && /^Курс нужен/.test(flat(textOf(n))));
+    assert.equal(rateField.style.display, 'none', 'сотрудник не выбран — решать нечего');
+    ctl(m, 'Сотрудник').value = '10'; fire(ctl(m, 'Сотрудник'), 'change');
+    assert.equal(rateField.style.display, 'none', 'декабрь на экране, сумы сумовому окладу — курса нет');
+    assert.equal(hint.style.display, 'none');
+    ctl(m, 'Месяц').value = '2026-11'; fire(ctl(m, 'Месяц'), 'change');
+    assert.equal(rateField.style.display, '', 'ноябрь — валюта оклада неизвестна');
+    assert.equal(hint.style.display, 'none', 'нужен ли курс — не известно, «Курс нужен» не говорим');
+    ctl(m, 'Сумма').value = '100000';
+    calls.length = 0;
+    click(byAttr(m, 'data-save', '1')); await tick();
+    assert.deepEqual(calls[0], ['payroll_payout_create', { employee_id: 10, month: '2026-11', type: 'advance', account: 'cash',
+        currency: 'UZS', amount: '100000', day: '2026-12-23', note: '', rate: '12 000' }]);
+    // Выплата в $ — курс нужен наверняка: и поле, и подсказка.
+    click(btn(root, /^\+ Выплата$/)); await tick();
+    const m2 = modal('payout');
+    ctl(m2, 'Сотрудник').value = '10'; fire(ctl(m2, 'Сотрудник'), 'change');
+    ctl(m2, 'Валюта').value = 'USD'; fire(ctl(m2, 'Валюта'), 'change');
+    assert.equal(fieldOf(m2, 'Курс').style.display, '');
+    assert.equal(all(m2).find((n) => n.className === 'muted' && /^Курс нужен/.test(flat(textOf(n)))).style.display, '');
 });
 
 test('без даты начала учёта «+ Выплата» заперта, рядом — где её задать', async () => {
@@ -659,11 +756,11 @@ test('«История»: кто, когда, что изменилось; «с�
     const rowText = (id) => flat(textOf(byAttr(box, 'data-log', String(id))));
     assert.deepEqual(allBy(box, 'data-log').map((n) => n.attrs['data-log']), ['10', '9', '8', '7', '6'], 'новые сверху');
     assert.equal(rowText(10), local('2026-12-23T09:05:00Z')
-        + ' Финансист Тестов · свою Финансист Тестов — Условия: Оклад: 3 000 000 → 3 500 000');
+        + ' Финансист Тестов · свою Финансист Тестов — Условия: Оклад: 3 000 000 сум → 3 500 000 сум');
     assert.ok(byAttr(byAttr(box, 'data-log', '10'), 'data-self', '1'), 'правка своей зарплаты помечена');
     assert.equal(byAttr(byAttr(box, 'data-log', '9'), 'data-self', '1'), undefined);
     assert.equal(rowText(9), local('2026-12-23T08:30:00Z')
-        + ' Финансист Тестов Окладов Тест Декабрь 2026 Премия: 0 → 200 000; Примечание: — → «за ночные»');
+        + ' Финансист Тестов Окладов Тест Декабрь 2026 Премия: 0 → 200 000 сум; Примечание: — → «за ночные»');
     assert.match(rowText(8), new RegExp(esc(' Финансист Тестов — Ноябрь 2026 Месяц подтверждён: Начислено $505') + '$'));
     assert.match(rowText(7), /Окладов Тест Декабрь 2026 Выплата: Аванс 1 000 000 сум · Касса$/);
     assert.match(rowText(6), /^\S+ \S+ Админ Тестов Долларов Тест Ноябрь 2026 Выплата отменена: Поощрение \$50 · Касса · причина: ошибка$/);
@@ -671,9 +768,15 @@ test('«История»: кто, когда, что изменилось; «с�
     calls.length = 0;
     click(byAttr(box, 'data-more', '1')); await tick();
     assert.deepEqual(calls, [['payroll_log_list', { before_id: 6 }]]);
-    assert.deepEqual(allBy(box, 'data-log').map((n) => n.attrs['data-log']), ['10', '9', '8', '7', '6', '5', '4'], 'дописаны снизу');
+    assert.deepEqual(allBy(box, 'data-log').map((n) => n.attrs['data-log']), ['10', '9', '8', '7', '6', '5', '4', '3', '2', '1'], 'дописаны снизу');
     assert.match(rowText(5), /— Декабрь 2026 «Заполнить»: строк — 3$/);
-    assert.match(rowText(4), /Админ Тестов Долларов Тест — Карточка сотрудника: Валюта оклада: сум → \$$/);
+    // Оклад — каждый в своей валюте: до — в сумах, после — в $.
+    assert.match(rowText(4), /Админ Тестов Долларов Тест — Карточка сотрудника: Оклад: 3 000 000 сум → \$500; Валюта оклада: сум → \$$/);
+    // PAYROLL_F5 — премия и удержание в валюте строки того месяца; ноль — просто «0».
+    assert.match(rowText(3), /Окладов Тест Декабрь 2026 Премия: \$100 → 0; Удержание: \$50 → 0$/,
+        'записанная валюта правки, а не нынешняя строки (сумы)');
+    assert.match(rowText(2), /Окладов Тест Ноябрь 2026 Удержание: \$50 → 0$/, 'старая запись: строка ноября в $, карточка в сумах — $');
+    assert.match(rowText(1), /Долларов Тест Октябрь 2026 Премия: 0 → 7 000$/, 'строки нет — без валюты, не по карточке');
     assert.equal(byAttr(box, 'data-more', '1'), undefined, 'больше нет — «Ещё» убрана');
 
     const filter = byAttr(box, 'data-filter', 'employee');
@@ -682,7 +785,7 @@ test('«История»: кто, когда, что изменилось; «с�
     calls.length = 0;
     filter.value = '10'; fire(filter, 'change'); await tick();
     assert.deepEqual(calls, [['payroll_log_list', { employee_id: 10 }]]);
-    assert.deepEqual(allBy(byAttr(root, 'data-history', '1'), 'data-log').map((n) => n.attrs['data-log']), ['9', '7']);
+    assert.deepEqual(allBy(byAttr(root, 'data-history', '1'), 'data-log').map((n) => n.attrs['data-log']), ['9', '7', '3', '2']);
 
     // Листание месяца «Историю» не закрывает и фильтр не сбрасывает.
     calls.length = 0;
@@ -694,6 +797,23 @@ test('«История»: кто, когда, что изменилось; «с�
         click(byAttr(root, 'data-view', 'history')); await tick();
         assert.match(flat(textOf(byAttr(root, 'data-history', '1'))), /^Раздел «Финансы» вам не выдан\.$/);
     } finally { setError('payroll_log_list'); }
+});
+
+// PAYROLL_F5 — валюта правки строки — только line_currency (строка того месяца), не
+// карточка и не месяц на экране: карточку перевели на $ — декабрьская строка всё равно
+// в сумах; на ноябрьском экране — те же валюты; строки нет — без валюты.
+test('«История»: валюта премии и удержания — строки месяца записи (line_currency), не карточки; строки нет — без валюты', async () => {
+    const root = await open({ card10: 'USD' });
+    click(byAttr(root, 'data-nav', 'prev')); await tick();
+    assert.equal(flat(textOf(byAttr(root, 'data-month', '2026-11'))), 'Ноябрь 2026');
+    click(byAttr(root, 'data-view', 'history')); await tick();
+    const box = byAttr(root, 'data-history', '1');
+    click(byAttr(box, 'data-more', '1')); await tick();
+    const rowText = (id) => flat(textOf(byAttr(box, 'data-log', String(id))));
+    assert.match(rowText(9), /Декабрь 2026 Премия: 0 → 200 000 сум; Примечание: — → «за ночные»$/, 'декабрьская строка — в сумах');
+    assert.match(rowText(3), /Декабрь 2026 Премия: \$100 → 0; Удержание: \$50 → 0$/);
+    assert.match(rowText(2), /Ноябрь 2026 Удержание: \$50 → 0$/);
+    assert.match(rowText(1), /Октябрь 2026 Премия: 0 → 7 000$/, 'карточка в $, но строки нет — без валюты');
 });
 
 test('«История» пуста — так и сказано', async () => {

@@ -58,6 +58,10 @@ globalThis.MutationObserver = class { observe() {} disconnect() {} };
 
 const calls = [];
 const replies = {};
+// FIN_F3 — дата начала учёта: «Сверка смен» спрашивает её раньше списка.
+const SETTINGS = (o = {}) => ({ start_day: '2026-12-20', today: '2026-12-23', openings: { cash_uzs: 0, cash_usd: 0, card: 0, bank: 0 },
+  opening_rate: null, start_locked: null, ...o });
+replies.fin_settings_get = SETTINGS();
 globalThis.fetch = async (url, opts = {}) => {
   let body = {};
   try { body = JSON.parse(opts.body || '{}'); } catch { /* не json */ }
@@ -121,6 +125,85 @@ test('список: статусы и кнопка по статусу; «Пок
   calls.length = 0;
   fire(btn(root, /^Показать$/), 'click'); await tick();
   assert.deepEqual(calls.find(([n]) => n === 'fin_shifts_list')[1], { from: '2026-12-21', to: '2026-12-23' });
+  assert.ok(!calls.some(([n]) => n === 'fin_settings_get'), 'FIN_F3 — дата начала уже есть: второй раз её не спрашиваем');
+});
+
+// FIN_F3 — до даты начала fin_shifts_list отказал бы (400 в консоли браузера): его не зовём,
+// под полями периода — тот же текст, что прислал бы сервер. «Показать» спрашивает дату снова:
+// её могли задать в другом окне.
+test('список до даты начала: смен не просим — та же подсказка; «Показать» — снова дата, потом список', async () => {
+  const NO_START = 'Сначала задайте дату начала на вкладке «Остатки денег».';
+  replies.fin_settings_get = SETTINGS({ start_day: null });
+  replies.fin_shifts_list = { refuse: NO_START };   // так ответил бы сервер
+  try {
+    calls.length = 0;
+    const root = mkEl('div');
+    await view.renderFinShifts(root);
+    assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get']);
+    assert.equal(flat(textOf(byAttr(root, 'data-nostart', '1'))), NO_START);
+    assert.ok(btn(root, /^Показать$/), 'поля периода на месте');
+    calls.length = 0;
+    fire(btn(root, /^Показать$/), 'click'); await tick();
+    assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get']);
+    // Дату задали: «Показать» — список.
+    replies.fin_settings_get = SETTINGS();
+    replies.fin_shifts_list = LIST;
+    calls.length = 0;
+    fire(btn(root, /^Показать$/), 'click'); await tick();
+    assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get', 'fin_shifts_list']);
+    assert.ok(byAttr(root, 'data-shift', '4'));
+    assert.equal(byAttr(root, 'data-nostart', '1'), undefined);
+    // Дальше дату не спрашиваем.
+    calls.length = 0;
+    fire(btn(root, /^Показать$/), 'click'); await tick();
+    assert.deepEqual(calls.map(([n]) => n), ['fin_shifts_list']);
+  } finally { replies.fin_settings_get = SETTINGS(); }
+});
+
+// Первая загрузка ещё ждёт дату начала, а человек нажал «Показать»: рисует только новая
+// загрузка, и список один. Старая, пришедшая позже, — даже с «даты нет» — экран не трогает.
+test('список: «Показать», пока дата начала не пришла, — рисует новая загрузка, список один', async () => {
+  for (const newerFirst of [true, false]) {
+    const gates = [];
+    replies.fin_settings_get = () => new Promise((r) => gates.push(r));
+    replies.fin_shifts_list = LIST;
+    try {
+      calls.length = 0;
+      const root = mkEl('div');
+      const first = view.renderFinShifts(root);
+      await tick();
+      fire(btn(root, /^Показать$/), 'click'); await tick();
+      assert.equal(gates.length, 2, 'обе загрузки ждут дату');
+      const [older, newer] = gates;
+      if (newerFirst) {
+        newer(SETTINGS()); await tick();
+        assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get', 'fin_settings_get', 'fin_shifts_list'], 'список просит новая');
+        older(SETTINGS({ start_day: null })); await first; await tick();
+      } else {
+        older(SETTINGS()); await first; await tick();
+        assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get', 'fin_settings_get'], 'старая списка не просит');
+        newer(SETTINGS()); await tick();
+      }
+      assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get', 'fin_settings_get', 'fin_shifts_list'], 'список — один раз');
+      assert.equal(all(root).filter((n) => n.attrs && n.attrs['data-shift'] === '4').length, 1, 'список нарисован один раз');
+      assert.equal(byAttr(root, 'data-nostart', '1'), undefined, 'опоздавший ответ не нарисован');
+      // Дата пришла новой загрузке — дальше её не спрашивают.
+      calls.length = 0;
+      fire(btn(root, /^Показать$/), 'click'); await tick();
+      assert.deepEqual(calls.map(([n]) => n), ['fin_shifts_list']);
+    } finally { replies.fin_settings_get = SETTINGS(); }
+  }
+});
+
+test('список: дату начала не узнали — текст сервера; смен не просим', async () => {
+  replies.fin_settings_get = { refuse: 'Раздел «Финансы» вам не выдан.' };
+  try {
+    calls.length = 0;
+    const root = mkEl('div');
+    await view.renderFinShifts(root);
+    assert.deepEqual(calls.map(([n]) => n), ['fin_settings_get']);
+    assert.match(flat(textOf(root)), /Раздел «Финансы» вам не выдан\.$/);
+  } finally { replies.fin_settings_get = SETTINGS(); }
 });
 
 test('список: отказ сервера виден текстом', async () => {

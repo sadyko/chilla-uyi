@@ -19,6 +19,7 @@ import { finShiftReconcile } from '../../../../server/services/rpc/finance-shift
 import { recordPayment } from '../../../../server/services/rpc/billing.js';
 import { cashMove } from '../../../../server/services/rpc/cashier.js';
 import { createDeposit, acceptDeposit, cancelDeposit, refundDeposit } from '../../../../server/services/rpc/deposits.js';
+import { payrollPayoutsCreate, payrollFill, payrollLineSave } from '../../../../server/services/rpc/payroll.js';
 
 globalThis.document ??= { documentElement: {}, addEventListener() {}, removeEventListener() {} };
 globalThis.window ??= { location: { hostname: 'localhost' }, localStorage: { getItem: () => null, setItem() {} }, dispatchEvent() {}, addEventListener() {} };
@@ -141,9 +142,38 @@ function depositRefusals() {
   return out;
 }
 
+// SALARY_DISPENSE_V1 — отказы «Выдать зарплату» (payroll.js payrollPayoutsCreate): отказ строки
+// пакета — «ФИО»: причина, у неизвестного id — «Строка N: причина».
+function dispenseRefusals() {
+  const out = {};
+  const db = db0();
+  const t = today(db);
+  finStartSet(db, { day: addDays(db, t, -5) }, FIN);
+  const u = db.prepare("INSERT INTO users (id, username, password_hash, full_name, role, salary_type, salary_fixed) VALUES (?, ?, 'x', ?, 'nurse', 'fixed', 3000000)");
+  u.run(20, 'ivanov', 'Иванов Иван');
+  u.run(21, 'key', 'Финансист');   // имя совпало с ключом словаря — это всё равно имя
+  const batch = (rows, o = {}) => refusal(() => payrollPayoutsCreate(db, { type: 'salary', account: 'cash', currency: 'UZS',
+    month: t.slice(0, 7), day: addDays(db, t, -1), rows, ...o }, FIN));
+  out.zero = batch([{ employee_id: 20, amount: 0 }]);
+  out.keyName = batch([{ employee_id: 21, amount: 0 }]);
+  out.twice = batch([{ employee_id: 20, amount: 1000 }, { employee_id: 20, amount: 1000 }]);
+  out.unknown = batch([{ employee_id: 20, amount: 1000 }, { employee_id: 999, amount: 1000 }]);
+  out.empty = batch([]);
+  out.bonus = batch([{ employee_id: 20, amount: 1000 }], { type: 'bonus' });
+  // «Заполнить» после смены валюты оклада: {names} — имена сотрудников. Один сотрудник,
+  // и его имя совпало с ключом словаря — слот целиком равен ключу.
+  const m = t.slice(0, 7);
+  payrollFill(db, { month: m }, FIN);
+  payrollLineSave(db, { month: m, employee_id: 21, bonus: 1000 }, FIN);
+  db.prepare("UPDATE users SET salary_currency = 'USD', salary_fixed = 250 WHERE id = 21").run();
+  out.curChanged = refusal(() => payrollFill(db, { month: m }, FIN));
+  return out;
+}
+
 const F = financeRefusals();
 const S = shiftRefusals();
 const D = depositRefusals();
+const P = dispenseRefusals();
 
 test('сервер говорит то, что ожидает шаблон (тексты настоящих обработчиков)', () => {
   assert.match(F.noRate, /^Нет курса доллара на \d\d\.\d\d\.\d{4} — впишите его на вкладке «Курс доллара»\.$/);
@@ -157,6 +187,13 @@ test('сервер говорит то, что ожидает шаблон (те
   assert.match(S.noRateShift, /^Нет курса доллара на \d\d\.\d\d\.\d{4} — задайте его на вкладке «Курс доллара»\.$/);
   assert.equal(D.acceptAgain, 'deposit is already received.');
   assert.equal(D.overBalance, 'На балансе пациента только 40000 — остальное уже ушло в оплату услуг. Вернуть больше остатка нельзя.');
+  assert.equal(P.zero, '«Иванов Иван»: Сумма — число больше нуля.');
+  assert.equal(P.keyName, '«Финансист»: Сумма — число больше нуля.');
+  assert.equal(P.twice, '«Иванов Иван»: Сотрудник в списке дважды.');
+  assert.equal(P.unknown, 'Строка 2: Сотрудник не найден.');
+  assert.equal(P.empty, 'Выберите хотя бы одного сотрудника.');
+  assert.equal(P.bonus, 'Поощрение выплачивают только на вкладке «Зарплата».');
+  assert.equal(P.curChanged, 'Валюта оклада изменилась у: Финансист — Премия и Удержание введены в старой валюте. Обнулите их и нажмите «Заполнить» снова.');
 });
 
 test('«Финансы»: отказ со значением — на языке экрана, значение на месте', () => {
@@ -203,12 +240,53 @@ test('депозит: отказы сервера — на языке экран
   assert.equal(shown(D.overBalance).uz, 'Bemor balansida faqat 40000 — qolgani xizmatlar toʻloviga ketgan. Qoldiqdan koʻp qaytarib boʻlmaydi.');
 });
 
+// SALARY_DISPENSE_V1 — имя сотрудника — как пришло (даже если оно совпало с ключом словаря),
+// причина — на языке экрана.
+test('«Выдать зарплату»: отказ строки — имя как есть, причина переведена; «Строка N» — тоже', () => {
+  assert.deepEqual(shown(P.zero), {
+    ru: '«Иванов Иван»: Сумма — число больше нуля.',
+    en: '«Иванов Иван»: Amount — a number above zero.',
+    uz: '«Иванов Иван»: Summa — noldan katta son.',
+  });
+  assert.ok(STRINGS['Финансист'] && STRINGS['Финансист'].en !== 'Финансист', 'имя-ключ взят нарочно');
+  assert.equal(shown(P.keyName).en, '«Финансист»: Amount — a number above zero.');
+  assert.equal(shown(P.twice).en, '«Иванов Иван»: The employee is in the list twice.');
+  assert.equal(shown(P.twice).uz, '«Иванов Иван»: Xodim roʻyxatda ikki marta bor.');
+  assert.deepEqual(shown(P.unknown), { ru: P.unknown, en: 'Row 2: Employee not found.', uz: '2-qator: Xodim topilmadi.' });
+  for (const k of ['empty', 'bonus']) {
+    assert.ok(!CYR.test(shown(P[k]).en) && !CYR.test(shown(P[k]).uz), k);
+    assert.equal(shown(P[k]).en, STRINGS[P[k]].en);
+  }
+  // Причина — тоже отказ со значением внутри: переводится по своему шаблону.
+  const day = '24.12.2026';
+  assert.equal(inLang('en', () => i18n.serverText(`«Иванов Иван»: Нет курса доллара на ${day} — впишите его на вкладке «Курс доллара».`)),
+    `«Иванов Иван»: There is no dollar rate for ${day} — enter it on the «Dollar rate» tab.`);
+});
+
+// SALARY_DISPENSE_V1 — {names} в «Валюта оклада изменилась у: …» — имена сотрудников: как
+// пришли, даже если имя совпало с ключом словаря («Финансист» не становится «Finance manager»).
+test('«Зарплата»: имена в «Валюта оклада изменилась у: {names}» — как есть, остальное переведено', () => {
+  assert.ok(STRINGS['Финансист'] && STRINGS['Финансист'].en !== 'Финансист', 'имя-ключ взят нарочно');
+  assert.deepEqual(shown(P.curChanged), {
+    ru: P.curChanged,
+    en: 'The salary currency changed for: Финансист — Bonus and Deduction were entered in the old currency. Set them to zero and press “Fill in” again.',
+    uz: 'Oklad valyutasi oʻzgardi: Финансист — Mukofot va Ushlab qolish eski valyutada kiritilgan. Ularni nolga tushiring va «Toʻldirish» tugmasini yana bosing.',
+  });
+});
+
 test('без совпадения текст остаётся как есть; пусто — пусто', () => {
   assert.equal(inLang('en', () => i18n.serverText('Совсем новая фраза сервера.')), 'Совсем новая фраза сервера.');
   assert.equal(i18n.serverText(''), '');
   assert.equal(i18n.serverText(null), null);
   // «{n} сум» в список шаблонов не входит: иначе он «съел» бы любую фразу, кончающуюся на «сум».
   assert.equal(inLang('en', () => i18n.serverText('Сдача 5 000 сум')), 'Сдача 5 000 сум');
+});
+
+// SALARY_DISPENSE_V1 — значение слота serverText переводит им же: шаблон из одних слотов
+// совпал бы с любым текстом, и значение было бы всем текстом. У каждого шаблона есть
+// буквы вне {…} — значение слота всегда короче текста.
+test('шаблоны: у каждого есть хоть один знак вне {слотов}', () => {
+  for (const t of i18n.SERVER_TEMPLATES) assert.ok(t.replace(/\{\w+\}/g, '').length > 0, 'шаблон из одних слотов: ' + t);
 });
 
 test('шаблоны: у каждого есть ключ с теми же {слотами} на трёх языках, uz — ʻ и ʼ', () => {

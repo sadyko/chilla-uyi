@@ -4,8 +4,8 @@
 // KPI продаж — сервер считает сам, payroll.js), финансист вписывает премию,
 // удержание и примечание, «Подтвердить месяц» записывает суммы и курс, «Открыть
 // снова» возвращает черновик. «+ Выплата» — аванс, зарплата или поощрение из
-// Кассы или с Карты: операция в «Финансах»; «Отменить» у выплаты — отмена этой
-// операции с причиной (fin_entry_void). «Условия» — пять полей оплаты сотрудника
+// Кассы, с Карты или из Банка: операция в «Финансах»; «Отменить» у выплаты —
+// отмена этой операции с причиной (fin_entry_void). «Условия» — пять полей оплаты сотрудника
 // (тип, оклад, валюта оклада, процент, KPI), остальное карточки правит
 // администратор в «Сотрудниках». «История» — журнал зарплаты (PAYROLL_LOG_V1):
 // кто, когда и что поменял; правка своей зарплаты помечена «свою».
@@ -19,13 +19,15 @@ import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, field } from '../ui.js';
 import { tr, serverText } from '../i18n.js';
 import { formatRate, formatUsd } from '../../shared/fx.js?v=fx1';   // тот же адрес, что у кассы
+// SALARY_DISPENSE_V1 — правило курса и валюта оклада — общие с окном «Выдать зарплату».
+import { SALARY_TYPES, salaryCurOf, rateMatters } from './payroll-shared.js?v=fin2';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const STATUS = { draft: 'Черновик', confirmed: 'Подтверждён' };
 const PAYOUT_TYPES = [['advance', 'Аванс'], ['salary', 'Заработная плата'], ['bonus', 'Поощрение']];
-const ACCOUNTS = [['cash', 'Касса'], ['card', 'Карта']];
+// SALARY_DISPENSE_V1 — и из Банка (решение владельца 2026-12-24). Доллары — только в Кассе.
+const ACCOUNTS = [['cash', 'Касса'], ['card', 'Карта'], ['bank', 'Банк']];
 const CURRENCIES = [['UZS', 'сум'], ['USD', '$']];
-const SALARY_TYPES = [['', '—'], ['fixed', 'Оклад'], ['percentage', 'Процент от выручки'], ['fix_plus_kpi', 'Оклад + KPI']];
 // Тот же набор и порядок, что у сервера (server/services/finance/salary-terms.js KPI_LINKS).
 const KPIS = [['consultations', 'Консультации'], ['services', 'Оказанные услуги'], ['revenue', 'Выручка'],
     ['referrals', 'Направления пациентов'], ['lab_tests', 'Лабораторные анализы'], ['surgeries', 'Хирургические операции']];
@@ -52,6 +54,9 @@ const money = (n, cur) => {
     return (Number(n) < 0 ? '−' : '') + formatRate(Math.abs(Number(n) || 0));
 };
 const moneyCur = (n, cur) => money(n, cur) + (cur === 'USD' ? '' : ' ' + tr('сум'));
+// PAYROLL_F5 — сумма «Истории» с валютой: «$50», «50 000 сум»; ноль — просто «0».
+// Валюта не известна (null) — число как есть, без догадки.
+const logMoney = (n, cur) => (!Number(n) ? '0' : cur ? moneyCur(n, cur) : money(n));
 // <select> с выбранным значением; .value — сразу, не дожидаясь браузера.
 const selectOf = (opts, value) => {
     const s = h('select', null, ...opts.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
@@ -311,7 +316,8 @@ export function renderPayroll(container) {
                 h('td', { style: CELL }, label(PAYOUT_TYPES, p.type)),
                 h('td', { style: CELL }, label(ACCOUNTS, p.account)),
                 h('td', { style: { ...CELL, whiteSpace: 'nowrap' } }, moneyCur(p.amount, p.currency)),
-                h('td', { style: CELL }, p.rate ? formatRate(p.rate) : '—'),
+                h('td', { style: CELL }, rateMatters(p.currency, salaryCurOf(d, p.employee_id, d.month))
+                    ? (p.rate ? formatRate(p.rate) : '—') : ''),
                 h('td', { style: CELL }, p.note || ''),
                 h('td', { style: { ...CELL, textAlign: 'right' } }, h('button', {
                     class: 'btn btn-ghost btn-sm', type: 'button', 'data-void': String(p.id), onclick: () => openVoid(p),
@@ -369,21 +375,21 @@ export function renderPayroll(container) {
         let rateTouched = false;
         rateInp.addEventListener('input', () => { rateTouched = true; });
 
-        // Валюта оклада — как у сервера: строки месяца, если месяц заполнен, иначе карточки.
-        const salaryCur = () => {
-            const id = Number(empSel.value);
-            const line = monthInp.value === d.month ? d.lines.find((l) => l.employee_id === id && l.filled) : null;
-            if (line) return line.currency;
-            const e = d.employees.find((x) => x.id === id);
-            return e ? e.salary_currency : 'UZS';
-        };
-        const needRate = () => curSel.value === 'USD' || curSel.value !== salaryCur();
+        // PAYROLL_F5 — валюта оклада (salaryCurOf): за месяц на экране — известна, за
+        // другой — null. needRate — курс нужен наверняка (доллары в выплате или в
+        // окладе): тогда и подсказка «Курс нужен». showRate — поле курса: и когда валюта
+        // неизвестна — курс дня уже вписан и уходит, нужен ли он, решит сервер.
+        // Сотрудник не выбран — решать нечего, поле только для выплаты в $.
+        const salaryCur = () => salaryCurOf(d, Number(empSel.value), monthInp.value);
+        const needRate = () => rateMatters(curSel.value, salaryCur());
+        const showRate = () => needRate() || (!!empSel.value && salaryCur() === null);
         const sync = () => {
-            if (accSel.value === 'card' && curSel.value === 'USD') curSel.value = 'UZS';   // доллары — только в Кассе
-            curSel.disabled = accSel.value === 'card';
-            const show = needRate();
-            rateField.style.display = show ? '' : 'none';
-            rateHint.style.display = show ? '' : 'none';
+            // Доллары — только в Кассе: Карта и Банк — только сумы (SALARY_DISPENSE_V1).
+            const sumOnly = accSel.value !== 'cash';
+            if (sumOnly && curSel.value === 'USD') curSel.value = 'UZS';
+            curSel.disabled = sumOnly;
+            rateField.style.display = showRate() ? '' : 'none';
+            rateHint.style.display = needRate() ? '' : 'none';
         };
         // Курс дня — подсказкой: OFB на дату выплаты; вписанный рукой не трогаем.
         const prefill = async () => {
@@ -403,7 +409,7 @@ export function renderPayroll(container) {
                 currency: curSel.value, amount: String(amountInp.value || '').trim(), day: dayInp.value,
                 note: String(noteInp.value || '').trim(),
             };
-            if (needRate()) args.rate = String(rateInp.value || '').trim();
+            if (showRate()) args.rate = String(rateInp.value || '').trim();
             save.disabled = true;
             const { error } = await enqueue(() => supabase.rpc('payroll_payout_create', args));
             save.disabled = false;
@@ -503,23 +509,32 @@ export function renderPayroll(container) {
     let histSeq = 0;
     let histEmp = '';
 
-    // Что изменилось — коротко, «было → стало».
+    // Что изменилось — коротко, «было → стало». show(значение, валюта) — PAYROLL_F5:
+    // деньги — с валютой своей стороны («Оклад: 3 000 000 сум → $500»).
     const TERM_FIELDS = [
         ['salary_type', 'Тип зарплаты', (v) => tr(label(SALARY_TYPES, v))],
-        ['salary_fixed', 'Оклад', (v) => formatRate(v)],
+        ['salary_fixed', 'Оклад', logMoney],
         ['salary_currency', 'Валюта оклада', (v) => tr(label(CURRENCIES, v))],
         ['salary_percent', 'Процент (%)', (v) => String(v)],
         ['kpi_links', 'KPI', (v) => kpiText(v)],
     ];
     const LINE_FIELDS = [
-        ['bonus', 'Премия', (v) => formatRate(v)],
-        ['deduction', 'Удержание', (v) => formatRate(v)],
+        ['bonus', 'Премия', logMoney],
+        ['deduction', 'Удержание', logMoney],
         ['note', 'Примечание', (v) => (v ? '«' + v + '»' : '—')],
     ];
-    const changes = (fields, b, a) => fields
+    // curOf(сторона) — валюта денег этой стороны (до или после).
+    const changes = (fields, b, a, curOf) => fields
         .filter(([k]) => JSON.stringify(b && b[k]) !== JSON.stringify(a && a[k]))
-        .map(([k, name, show]) => tr(name) + ': ' + show(b ? b[k] : null) + ' → ' + show(a ? a[k] : null))
+        .map(([k, name, show]) => tr(name) + ': ' + show(b ? b[k] : null, curOf(b)) + ' → ' + show(a ? a[k] : null, curOf(a)))
         .join('; ');
+    // Условия и карточка пишут валюту оклада в обе стороны. Правка строки (PAYROLL_F5)
+    // пишет currency с 1.3.2; в старых записях её нет — валюта строки того месяца
+    // (line_currency от сервера), нынешняя: сменили потом валюту строки — старая
+    // запись покажет новую. Строки нет — null, число без валюты: карточка сейчас могла
+    // быть в другой валюте.
+    const termsCur = (x) => (x && x.salary_currency) || null;
+    const lineCur = (r) => (x) => (x && x.currency) || r.line_currency || null;
     const owedText = (o) => {
         const parts = [];
         if (o && o.UZS) parts.push(moneyCur(o.UZS, 'UZS'));
@@ -531,9 +546,9 @@ export function renderPayroll(container) {
         const b = r.before || {};
         const a = r.after || {};
         switch (r.action) {
-            case 'terms': return tr('Условия') + ': ' + changes(TERM_FIELDS, b, a);
-            case 'card': return tr('Карточка сотрудника') + ': ' + changes(TERM_FIELDS, b, a);
-            case 'line': return changes(LINE_FIELDS, b, a);
+            case 'terms': return tr('Условия') + ': ' + changes(TERM_FIELDS, b, a, termsCur);
+            case 'card': return tr('Карточка сотрудника') + ': ' + changes(TERM_FIELDS, b, a, termsCur);
+            case 'line': return changes(LINE_FIELDS, b, a, lineCur(r));
             case 'fill': return fmt('«Заполнить»: строк — {n}', { n: a.lines });
             case 'confirm': return tr('Месяц подтверждён') + ': ' + tr('Начислено') + ' ' + owedText(a.owed);
             case 'reopen': return tr('Месяц снова открыт');

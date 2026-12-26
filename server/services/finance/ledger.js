@@ -1,5 +1,5 @@
 // FIN_LEDGER_V1 — общий модуль «Финансов»: кто пускается, дата начала, проверка
-// дня операции, запись строки fin_entries и её отмена.
+// дня операции, запись строки fin_entries и её отмена, проверка без записи (dry_run).
 //
 // Им пользуются все части модуля (операции, сверка смен, зарплата, отчёты), чтобы
 // правило жило в одном месте. insertEntry проверяет только саму строку (сумма,
@@ -109,6 +109,24 @@ export function insertEntry(db, e, user) {
     employee_id, supplier_id, counterparty, note == null ? '' : String(note), transfer_id, shift_id,
     payroll_month, user && user.id != null ? user.id : null);
   return Number(info.lastInsertRowid);
+}
+
+// dry_run: та же проверка и та же запись — и откат. Транзакция пишет строки как
+// обычно, а в конце бросает DryRun с ответом проверки: всё записанное откатывается.
+// Так проверяют «+ Приход» / «+ Расход» / «⇄ Перевод» (finance.js) и, SALARY_DISPENSE_V1,
+// «Выдать зарплату» (payroll.js).
+export class DryRun extends Error {
+  constructor(checks) { super('dry run'); this.result = { dry_run: true, ...checks }; }
+}
+
+/** Выполнить транзакцию run; бросила DryRun — запись откатилась, ответ — проверка. */
+export function withDryRun(run) {
+  try {
+    return run();
+  } catch (e) {
+    if (e instanceof DryRun) return e.result;
+    throw e;
+  }
 }
 
 const VOID_KEYS = ['id', 'transfer_id', 'shift_id'];

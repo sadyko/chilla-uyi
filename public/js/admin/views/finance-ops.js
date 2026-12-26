@@ -1,7 +1,8 @@
 // FIN_LEDGER_V1 — «Финансы»: вкладки «Операции», «Остатки денег» и «Статьи».
 //
 //   Операции — список операций мест (Касса сум и $, Карта, Банк), «+ Приход»,
-//              «+ Расход», «⇄ Перевод» (и обмен валют в Кассе), «Отменить».
+//              «+ Расход», «⇄ Перевод» (и обмен валют в Кассе), «Выдать зарплату»
+//              (SALARY_DISPENSE_V1, finance-dispense.js), «Отменить».
 //   Остатки  — дата начала учёта, остатки на начало, остатки сейчас и смены,
 //              которые ещё не сверены (их деньги в остатки ещё не вошли).
 //   Статьи   — список статей: название, строка отчёта, отметки кассы, активна.
@@ -17,31 +18,27 @@
 // «Себестоимость» — общие со складом: их перевод («In», «Out», «Cost») подходит
 // обоим экранам.
 //
-// Отказ сервера показывается через tr(): постоянный текст переведён, текст с
-// подставленным именем или датой остаётся русским.
+// Отказ сервера показывается через serverText() (errText, finance-shared.js): постоянный
+// текст переведён, текст со значением внутри — по шаблону.
 import { supabase } from '../../supabase.js';
 import { h, clear, toast, field } from '../ui.js';
-import { tr, serverText } from '../i18n.js';
-import { formatRate, formatUsd, RATE_MIN, RATE_MAX } from '../../shared/fx.js?v=fx1';   // тот же адрес, что у кассы
+import { tr } from '../i18n.js';
+import { formatRate, RATE_MIN, RATE_MAX } from '../../shared/fx.js?v=fx1';   // тот же адрес, что у кассы
+// SALARY_DISPENSE_V1 — помощники окон «Операций» — общие с окном «Выдать зарплату».
+import {
+    fmt, RED, PLACES, placeLabel, money, parseAmount, errText, input, checkbox, openModal, dayRate, entrySaver, onEdit, rateField,
+    NO_START,
+} from './finance-shared.js?v=fin2';
+import { openDispense } from './finance-dispense.js?v=fin2';   // SALARY_DISPENSE_V1 — «Выдать зарплату»
 
 const round2 = (n) => Math.round(n * 100) / 100;
-const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));
 const ru = (ymd) => String(ymd || '').split('-').reverse().join('.');
-const RED = 'var(--crit-700, #b91c1c)';
 const GREEN = 'var(--ok-700, #15803d)';
 const GREY = 'var(--ink-400, #9aa3ab)';
 const cell = { padding: '6px', borderBottom: '1px solid var(--ink-100)' };
 const head = { textAlign: 'left', padding: '6px', borderBottom: '1px solid var(--ink-100)' };
 
-// Место и валюта — одна строка: доллары бывают только в Кассе.
-export const PLACES = [
-    { key: 'cash:UZS', account: 'cash', currency: 'UZS', label: 'Касса, сум' },
-    { key: 'cash:USD', account: 'cash', currency: 'USD', label: 'Касса, $' },
-    { key: 'card:UZS', account: 'card', currency: 'UZS', label: 'Карта' },
-    { key: 'bank:UZS', account: 'bank', currency: 'UZS', label: 'Банк' },
-];
 const placeOf = (key) => PLACES.find((p) => p.key === key) || PLACES[0];
-const placeLabel = (account, currency) => (PLACES.find((p) => p.account === account && p.currency === currency) || { label: account }).label;
 
 const KIND_LABEL = {
     opening: 'Остаток на начало', income: 'Приход', expense: 'Расход',
@@ -56,147 +53,11 @@ export const LINE_LABEL = {
 };
 const LINES = Object.keys(LINE_LABEL);
 
-/** 1 500 000 сум · $300 · −50 000 сум */
-export function money(n, currency) {
-    const v = Number(n) || 0;
-    if (currency === 'USD') return formatUsd(v);
-    return fmt('{n} сум', { n: (v < 0 ? '−' : '') + formatRate(Math.abs(v)) });
-}
-
-/** Сумма из поля: '1 500 000', '1500,5' → число; сумы — до 2 знаков, $ — целые; иначе null. */
-export function parseAmount(v, currency, { zero = false } = {}) {
-    const s = String(v == null ? '' : v).replace(/[\s\u00a0\u202f]/g, '').replace(',', '.');
-    if (s === '' && zero) return 0;
-    const re = currency === 'USD' ? /^\d+$/ : /^\d+(\.\d{1,2})?$/;
-    if (!re.test(s)) return null;
-    const n = Number(s);
-    return n > 0 || (zero && n === 0) ? n : null;
-}
-
-// EASYMED_REVIEW client-i18n-4 — serverText: и точный ключ, и отказ со значением внутри («Статья «…» уже есть.»).
-const errText = (error, fallback) => serverText((error && error.message) || fallback);
 const failBox = (error, fallback) => h('div', { class: 'muted', 'data-error': '1' }, errText(error, fallback));
 
 function select(options, value, attrs = {}) {
     const el = h('select', attrs, ...options.map(([v, label]) => h('option', { value: v }, label)));
     el.value = value;
-    return el;
-}
-
-function input(attrs) {
-    const el = h('input', attrs);
-    el.value = attrs.value != null ? String(attrs.value) : '';
-    return el;
-}
-
-function checkbox(on, attrs = {}) {
-    const el = h('input', { type: 'checkbox', ...attrs });
-    el.checked = !!on;
-    return el;
-}
-
-/** Окно поверх экрана: { overlay, body, foot, close }. */
-function openModal(title) {
-    const overlay = h('div', { class: 'modal' });
-    const close = () => overlay.remove();
-    const body = h('div', { class: 'modal-body', style: { maxHeight: '70vh', overflowY: 'auto' } });
-    const foot = h('footer', { class: 'modal-foot' }, h('span', { class: 'grow' }));
-    overlay.appendChild(h('div', { class: 'modal-backdrop', onclick: close }));
-    overlay.appendChild(h('div', { class: 'modal-card modal-compact', style: { width: '520px', maxWidth: 'calc(100vw - 32px)' } },
-        h('header', { class: 'modal-head' }, h('h2', null, title), h('button', { class: 'modal-close', onclick: close }, '×')),
-        body, foot));
-    document.body.appendChild(overlay);
-    return { overlay, body, foot, close };
-}
-
-// Курс дня для формы: fx_rate_for открыт любому вошедшему. Пусто — курса нет.
-async function dayRate(day) {
-    const { data } = await supabase.rpc('fx_rate_for', { day });
-    return data && data.rate && data.rate.buy != null ? data.rate.buy : null;
-}
-
-const negativeText = (neg) => neg.map((n) => tr(placeLabel(n.account, n.currency)) + ': ' + money(n.balance, n.currency)).join(', ');
-
-/** Предупреждения проверки (dry_run): минус в месте, далёкий курс обмена. */
-function warningsOf(d) {
-    const out = [];
-    if (d.negative && d.negative.length) out.push(fmt('Остаток станет отрицательным: {list}', { list: negativeText(d.negative) }));
-    if (d.rate_warning) {
-        out.push(fmt('Курс обмена {x} отличается от курса {r} больше чем на 5%.',
-            { x: formatRate(d.rate_warning.implied_rate), r: formatRate(d.rate_warning.rate) }));
-    }
-    return out;
-}
-
-/**
- * Кнопка сохранения операции: сначала проверка без записи (dry_run). Остаток
- * уйдёт в минус или курс обмена далёк от курса — сказать об этом и сохранить
- * только по второму нажатию. Сервер не отказывает: операции вводят не по
- * порядку. Правка формы (reset) снимает предупреждение: оно было о других цифрах.
- */
-function entrySaver({ build, warnEl, onSaved }) {
-    let busy = false;
-    let confirmed = null;   // тело запроса, которое человек уже подтвердил
-    const btn = h('button', { class: 'btn btn-primary', type: 'button', 'data-act': 'save' }, 'Сохранить');
-    const setLabel = (t) => { clear(btn); btn.appendChild(document.createTextNode(tr(t))); };
-    const reset = () => {
-        if (confirmed === null) return;
-        confirmed = null;
-        clear(warnEl);
-        setLabel('Сохранить');
-    };
-    btn.addEventListener('click', async () => {
-        if (busy) return;
-        const args = build();
-        if (!args) return;
-        const key = JSON.stringify(args);
-        busy = true; btn.disabled = true;
-        try {
-            if (confirmed !== key) {
-                const dry = await supabase.rpc('fin_entry_create', { ...args, dry_run: true });
-                if (dry.error) { toast(errText(dry.error, 'Не сохранилось.'), 'fail'); return; }
-                const warns = warningsOf(dry.data || {});
-                if (warns.length) {
-                    confirmed = key;
-                    clear(warnEl);
-                    warnEl.appendChild(h('div', { style: { color: RED, fontSize: '12.5px' }, 'data-warn': '1' },
-                        ...warns.map((w) => h('div', null, w))));
-                    setLabel('Сохранить всё равно');
-                    return;
-                }
-            }
-            const { error } = await supabase.rpc('fin_entry_create', args);
-            if (error) { toast(errText(error, 'Не сохранилось.'), 'fail'); return; }
-            toast(tr('Операция сохранена'), 'ok');
-            onSaved();
-        } finally {
-            busy = false; btn.disabled = false;
-        }
-    });
-    return { btn, reset };
-}
-
-/** Любая правка полей — fn (снять устаревшее предупреждение). */
-function onEdit(els, fn) {
-    for (const el of els) { el.addEventListener('input', fn); el.addEventListener('change', fn); }
-}
-
-/**
- * Поле курса (§4: курс видно и можно поправить): курс выбранного дня, пока
- * человек поле не трогал. Вписанный руками курс смена даты не стирает.
- */
-function rateField(dayEl) {
-    const el = input({ type: 'text', inputmode: 'decimal', placeholder: '12 000', 'data-field': 'rate' });
-    let touched = false;
-    el.addEventListener('input', () => { touched = true; });
-    const refill = async () => {
-        if (touched || !dayEl.value) return;
-        const asked = dayEl.value;
-        const r = await dayRate(asked);
-        if (!touched && dayEl.value === asked) el.value = r != null ? formatRate(r) : '';
-    };
-    dayEl.addEventListener('change', refill);
-    refill();
     return el;
 }
 
@@ -253,8 +114,19 @@ export function renderFinOps(container) {
         return people;
     };
 
+    // FIN_F3 — до даты начала учёта fin_entries_list отказывает (requireStart, 400 в консоли
+    // браузера): сначала спросить дату (fin_settings_get) и без неё списка не звать, а написать
+    // то, что написал бы сервер. Дата есть — больше не спрашивать: убрать её нельзя.
+    let started = false;
     const load = async () => {
         const my = ++seq;
+        if (!started) {
+            const s = await supabase.rpc('fin_settings_get', {});
+            if (my !== seq) return;
+            if (s.error || !s.data) { clear(root); root.appendChild(failBox(s.error, 'Не удалось загрузить операции.')); return; }
+            if (!s.data.start_day) { clear(root); root.appendChild(h('div', { class: 'muted', 'data-nostart': '1' }, NO_START)); return; }
+            started = true;
+        }
         const p = filt.place ? placeOf(filt.place) : null;
         const args = {};
         if (p) { args.account = p.account; args.currency = p.currency; }
@@ -280,7 +152,9 @@ export function renderFinOps(container) {
         root.appendChild(h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' } },
             h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-act': 'income', onclick: () => openEntryForm('income', ctxNow) }, '+ Приход'),
             h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-act': 'expense', onclick: () => openEntryForm('expense', ctxNow) }, '+ Расход'),
-            h('button', { class: 'btn btn-outline btn-sm', type: 'button', 'data-act': 'transfer', onclick: () => openTransferForm(ctxNow) }, '⇄ Перевод')));
+            h('button', { class: 'btn btn-outline btn-sm', type: 'button', 'data-act': 'transfer', onclick: () => openTransferForm(ctxNow) }, '⇄ Перевод'),
+            // SALARY_DISPENSE_V1 — выплата одному или нескольким сотрудникам разом.
+            h('button', { class: 'btn btn-outline btn-sm', type: 'button', 'data-act': 'dispense', onclick: () => openDispense(ctxNow) }, 'Выдать зарплату')));
 
         const place = select([['', 'Все места'], ...PLACES.map((x) => [x.key, x.label])], filt.place, { 'data-filter': 'place' });
         const kind = select([['', 'Все виды'], ...Object.entries(KIND_LABEL)], filt.kind, { 'data-filter': 'kind' });

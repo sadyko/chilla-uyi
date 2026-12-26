@@ -24,6 +24,7 @@ import { supabase } from '../../supabase.js';
 import { h, Icon, clear, toast, field } from '../ui.js';
 import { tr, serverText } from '../i18n.js';
 import { formatRate, formatUsd } from '../../shared/fx.js?v=fx1';   // тот же адрес, что у кассы
+import { NO_START } from './finance-shared.js?v=fin2';   // FIN_F3 — подсказка без даты начала, одна на «Финансы»
 
 const fmt = (key, vars) => tr(key).replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));
 const ru = (ymd) => String(ymd || '').split('-').reverse().join('.');
@@ -64,8 +65,20 @@ export function renderFinShifts(container) {
         h('button', { class: 'btn btn-outline btn-sm', type: 'button', onclick: () => load() }, 'Показать')));
     root.appendChild(listEl);
 
+    // FIN_F3 — до даты начала учёта fin_shifts_list отказывает (requireStart, 400 в консоли
+    // браузера): сначала спросить дату (fin_settings_get) и без неё списка не звать, а написать
+    // то, что написал бы сервер. «Показать» спрашивает снова — дату могли задать в другом окне.
+    // Дата есть — больше не спрашивать: убрать её нельзя.
+    let started = false;
     const load = async () => {
         const my = ++seq;
+        if (!started) {
+            const s = await supabase.rpc('fin_settings_get', {});
+            if (my !== seq) return;
+            if (s.error || !s.data) { clear(listEl); listEl.appendChild(failBox(s.error, 'Не удалось загрузить смены.')); return; }
+            if (!s.data.start_day) { clear(listEl); listEl.appendChild(h('div', { class: 'muted', 'data-nostart': '1' }, NO_START)); return; }
+            started = true;
+        }
         const args = {};
         if (fromInp.value) args.from = fromInp.value;
         if (toInp.value) args.to = toInp.value;

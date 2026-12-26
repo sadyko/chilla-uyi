@@ -66,8 +66,9 @@ test('строка месяца: одна строка — Премия, Уде�
   payrollFill(db, { month: PM }, FIN);
   const before = count(db);
   payrollLineSave(db, { month: PM, employee_id: 10, bonus: '150 000', note: 'за ночные' }, FIN);
+  // PAYROLL_F5 — и валюта строки с обеих сторон: в ней вписаны Премия и Удержание.
   assert.deepEqual(rows(db).slice(before).map(pick), [{ user_id: 2, employee_id: 10, month: PM, action: 'line',
-    before: { bonus: 0, deduction: 0, note: '' }, after: { bonus: 150000, deduction: 0, note: 'за ночные' } }]);
+    before: { bonus: 0, deduction: 0, note: '', currency: 'UZS' }, after: { bonus: 150000, deduction: 0, note: 'за ночные', currency: 'UZS' } }]);
   payrollLineSave(db, { month: PM, employee_id: 10, bonus: 150000 }, FIN);
   assert.equal(count(db), before + 1, 'то же значение — не изменение');
   assert.equal(fails(() => payrollLineSave(db, { month: PM, employee_id: 10, bonus: '1e3' }, FIN)), 400);
@@ -103,7 +104,7 @@ test('выплата: одна строка — id операции, тип, с�
     amount: '500 000', day: lastDay(PM) }, FIN);
   assert.deepEqual(rows(db).map(pick), [{ user_id: 2, employee_id: 10, month: PM, action: 'payout', before: null,
     after: { id, type: 'advance', amount: 500000, currency: 'UZS', account: 'card' } }]);
-  assert.equal(fails(() => payrollPayoutCreate(db, { employee_id: 10, month: PM, type: 'advance', account: 'bank', currency: 'UZS', amount: 1, day: lastDay(PM) }, FIN)), 400);
+  assert.equal(fails(() => payrollPayoutCreate(db, { employee_id: 10, month: PM, type: 'advance', account: 'safe', currency: 'UZS', amount: 1, day: lastDay(PM) }, FIN)), 400);
   assert.equal(fails(() => payrollPayoutCreate(db, { employee_id: 10, month: PM, type: 'advance', account: 'cash', currency: 'UZS', amount: -1, day: lastDay(PM) }, FIN)), 400);
   assert.equal(count(db), 1);
   // и отмена выплаты (ledger.js voidEntries — тот же путь, что fin_entry_void) — строкой «void»
@@ -157,6 +158,58 @@ test('своя зарплата: финансисту можно — запис�
   assert.deepEqual({ who: mine.user_name, about: mine.employee_name, before: mine.before.salary_fixed, after: mine.after.salary_fixed },
     { who: 'Финансист Тестов', about: 'Финансист Тестов', before: 4000000, after: 5000000 });
   assert.match(mine.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  db.close();
+});
+
+// PAYROLL_F5 — line_currency — запасная валюта для правок строки, записанных до 1.3.2
+// (в них валюты нет; новые несут свою): список читает её из строки того месяца
+// (payroll_lines), а не из карточки — запись журнала не меняется. Строки нет — null.
+test('payroll_log_list: line_currency — валюта строки месяца записи; строки нет — null', () => {
+  const { db, PM } = seed();
+  payrollFill(db, { month: PM }, FIN);
+  payrollLineSave(db, { month: PM, employee_id: 10, deduction: 50 }, FIN);
+  payrollTermsSet(db, { employee_id: 10, salary_fixed: 3500000 }, FIN);
+  const stored = db.prepare('SELECT before_json, after_json FROM payroll_log ORDER BY id').all();
+  const of = (action) => payrollLogList(db, {}, FIN).rows.find((r) => r.action === action);
+  assert.equal(of('line').line_currency, 'UZS');
+  // Карточка в сумах, строка месяца — в $: валюта — строки.
+  db.prepare("UPDATE payroll_lines SET currency = 'USD' WHERE month = ? AND employee_id = 10").run(PM);
+  assert.equal(db.prepare('SELECT salary_currency FROM users WHERE id = 10').get().salary_currency, 'UZS');
+  assert.equal(of('line').line_currency, 'USD');
+  assert.equal(of('terms').line_currency, null, 'у условий месяца нет');
+  assert.equal(of('fill').line_currency, null, 'не о сотруднике');
+  // Месяц без строки этого сотрудника — null, не валюта карточки.
+  db.prepare(`INSERT INTO payroll_log (user_id, employee_id, month, action, before_json, after_json)
+              VALUES (2, 10, ?, 'line', '{"bonus":0}', '{"bonus":7}')`).run(addMonth(PM, -1));
+  assert.equal(payrollLogList(db, {}, FIN).rows[0].line_currency, null);
+  assert.deepEqual(db.prepare('SELECT before_json, after_json FROM payroll_log ORDER BY id').all().slice(0, stored.length), stored,
+    'журнал не тронут');
+  db.close();
+});
+
+// PAYROLL_F5 — валюта, в которой правили строку, записана в самой записи: сменили
+// оклад на сумы, финансист обнулил премию в $ и заполнил снова — строка теперь в
+// сумах (line_currency), а запись обнуления так и говорит: было $100.
+test('правка строки пишет валюту строки до и после; смена валюты потом запись не меняет; без перемен — ничего', () => {
+  const { db, PM } = seed();
+  payrollTermsSet(db, { employee_id: 10, salary_currency: 'USD', salary_fixed: 300 }, FIN);
+  payrollFill(db, { month: PM }, FIN);
+  payrollLineSave(db, { month: PM, employee_id: 10, bonus: 100 }, FIN);
+  payrollTermsSet(db, { employee_id: 10, salary_currency: 'UZS', salary_fixed: 3000000 }, FIN);
+  assert.equal(fails(() => payrollFill(db, { month: PM }, FIN)), 400, 'премия в старой валюте — сначала обнулить');
+  payrollLineSave(db, { month: PM, employee_id: 10, bonus: 0 }, FIN);
+  const n = count(db);
+  payrollLineSave(db, { month: PM, employee_id: 10, bonus: '0', deduction: 0 }, FIN);
+  assert.equal(count(db), n, 'то же значение — не изменение, валюта сама по себе строки не пишет');
+  payrollFill(db, { month: PM }, FIN);
+  assert.equal(db.prepare('SELECT currency FROM payroll_lines WHERE month = ? AND employee_id = 10').get(PM).currency, 'UZS');
+  const lines = rows(db).filter((r) => r.action === 'line').map(pick);
+  assert.deepEqual(lines.map((r) => [r.before, r.after]), [
+    [{ bonus: 0, deduction: 0, note: '', currency: 'USD' }, { bonus: 100, deduction: 0, note: '', currency: 'USD' }],
+    [{ bonus: 100, deduction: 0, note: '', currency: 'USD' }, { bonus: 0, deduction: 0, note: '', currency: 'USD' }],
+  ]);
+  const zeroed = payrollLogList(db, {}, FIN).rows.find((r) => r.action === 'line');
+  assert.deepEqual([zeroed.before.currency, zeroed.after.currency, zeroed.line_currency], ['USD', 'USD', 'UZS']);
   db.close();
 });
 

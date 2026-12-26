@@ -100,6 +100,10 @@ const CHANGED = [
   // EASYMED_REVIEW client-i18n-4 — окно «Курс доллара» показывает отказы сервера через
   // serverText (fx-window.js); его подключают cashier-desk.js и finance.js (уже в списке).
   'admin/views/fx-window.js',
+  // SALARY_DISPENSE_V1 — окно «Выдать зарплату» (подключает finance-ops.js); общие помощники
+  // «Операций» (finance-shared.js) и правило курса выплаты (payroll-shared.js), которые
+  // подключают finance-ops.js, finance-payroll.js и само окно.
+  'admin/views/finance-dispense.js', 'admin/views/finance-shared.js', 'admin/views/payroll-shared.js',
 ];
 // i18n.js и раньше подключали и без метки (ui.js и другие виды): такой адрес браузер
 // всё равно сверяет с сервером (NO_STALE_CODE_V1, server/app.js). Метку несёт

@@ -221,6 +221,9 @@ globalThis.localStorage = window.localStorage;
 globalThis.MutationObserver = class { observe() {} disconnect() {} };
 
 const replies = {};
+// FIN_F3 — «Сверка смен» сначала спрашивает дату начала учёта.
+replies.fin_settings_get = { start_day: '2026-12-20', today: '2026-12-23', openings: { cash_uzs: 0, cash_usd: 0, card: 0, bank: 0 },
+  opening_rate: null, start_locked: null };
 globalThis.fetch = async (url, opts = {}) => {
   const name = String(url).split('/api/rpc/')[1] || String(url);
   const v = typeof replies[name] === 'function' ? replies[name]() : replies[name];
@@ -304,6 +307,22 @@ for (const status of ['open', 'pending', 'confirmed']) {
     }
     assert.ok(t.endsWith({ open: 'Close and reconcile', pending: 'Reconcile', confirmed: 'Reconcile again' }[status]), t);
     ov.remove();
+  }));
+}
+
+// FIN_F3 — до даты начала «Сверка смен» пишет подсказку сама, без запроса списка.
+for (const [code, hint] of [['en', 'First set the start date on the «Balances» tab.'],
+  ['uz', 'Avval «Pul qoldiqlari» yorligʻida boshlanish sanasini belgilang.']]) {
+  test(code + ': «Сверка смен» до даты начала — подсказка переведена', () => inLang(code, async () => {
+    const saved = replies.fin_settings_get;
+    replies.fin_settings_get = { ...saved, start_day: null };
+    try {
+      const root = mkEl('div');
+      await view.renderFinShifts(root);
+      assert.deepEqual(russianLeft(root), []);
+      const box = all(root).find((n) => n.attrs && n.attrs['data-nostart'] === '1');
+      assert.equal(flat(textOf(box)), hint);
+    } finally { replies.fin_settings_get = saved; }
   }));
 }
 

@@ -29,7 +29,7 @@ const NEW = [...block.matchAll(/^\s+("(?:[^"\\]|\\.)*"): \{/gm)].map((m) => JSON
 const CODE = ['public/js/admin/views/finance-payroll.js', 'server/services/rpc/payroll.js', 'public/js/admin/views/employees.js',
   'public/js/admin/views/doctor-pay.js', 'public/js/admin/views/finance.js', 'public/js/admin/i18n.js'].map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8'));
 // Уже переведены раньше и снова нужны вкладке.
-const REUSED = ['Курс доллара', 'нет курса', 'Черновик', 'Подтверждён', 'Заполнить', 'Касса', 'Карта', 'Валюта', 'Сумма',
+const REUSED = ['Курс доллара', 'нет курса', 'Черновик', 'Подтверждён', 'Заполнить', 'Касса', 'Карта', 'Банк', 'Валюта', 'Сумма',
   'Курс', 'Дата', 'Тип', 'Примечание', 'Итого', 'Сохранить', 'Отмена', 'Процент (%)', 'Предыдущий месяц', 'Следующий месяц',
   'Изменить', 'Оказанные услуги', 'сум', 'Не сохранилось.', 'Не получилось.', 'Декабрь', 'Ноябрь', 'Октябрь',
   'курс от {d}', 'Отменить', 'История', 'Все сотрудники', 'Закрыть', 'Укажите долю врача (%).'];
@@ -189,8 +189,9 @@ const DEC = () => ({
     line({ employee_id: 15, full_name: 'Test Gone', active: false, filled: false, currency: 'UZS', owed: 0, paid: 50000, left: -50000 }),
   ],
   totals: { UZS: tot({ owed: 3000000, paid: 1050000, left: 2000000, overpaid: 50000 }), USD: tot({ no_rate_lines: 1 }) },
+  // SALARY_DISPENSE_V1 — каждое место выплаты: Касса, Карта, Банк.
   payouts: ['advance', 'salary', 'bonus'].map((type, i) => ({ id: i + 1, day: '2026-12-1' + i, employee_id: 10, full_name: 'Test Okladov',
-    type, account: i ? 'card' : 'cash', currency: 'UZS', amount: 100000, rate: i ? 12000 : null, note: i ? 'ok' : '' })),
+    type, account: ['cash', 'card', 'bank'][i], currency: 'UZS', amount: 100000, rate: i ? 12000 : null, note: i ? 'ok' : '' })),
   employees: EMPS(),
 });
 const NOV = () => ({ ...DEC(), month: '2026-11', prev_month: '2026-10', next_month: '2026-12', status: 'confirmed',
@@ -205,16 +206,20 @@ const LOG_ROW = (id, action, before, after, o = {}) => ({ id, at: '2026-12-23T09
   employee_id: 10, employee_name: 'Test Okladov', month: '2026-12', action, before, after, self: false, ...o });
 const LOG = {
   rows: [
+    // PAYROLL_F5 — правка строки в $: валюта записана в самой записи (строки месяца
+    // уже нет — line_currency null); у записи 7 валюты нет — валюта строки месяца.
+    LOG_ROW(10, 'line', { bonus: 0, deduction: 0, note: '', currency: 'USD' }, { bonus: 0, deduction: 50, note: '', currency: 'USD' },
+      { employee_id: 14, employee_name: 'Test Dollarov', line_currency: null }),
     LOG_ROW(9, 'terms', T(), T({ salary_type: 'fix_plus_kpi', salary_fixed: 500, salary_currency: 'USD', salary_percent: 5,
       kpi_links: ['consultations', 'services'] }), { employee_id: 2, employee_name: 'Test Finance', month: null, self: true }),
     LOG_ROW(8, 'card', T({ salary_type: 'percentage' }), T({ salary_type: '' }), { month: null }),
-    LOG_ROW(7, 'line', { bonus: 0, deduction: 0, note: '' }, { bonus: 100, deduction: 50, note: 'night shifts' }),
+    LOG_ROW(7, 'line', { bonus: 0, deduction: 0, note: '' }, { bonus: 100, deduction: 50, note: 'night shifts' }, { line_currency: 'UZS' }),
     LOG_ROW(6, 'fill', null, { lines: 3 }, { employee_id: null, employee_name: null }),
     LOG_ROW(5, 'confirm', null, { rate: 12000, owed: { UZS: 3000000, USD: 505 } }, { employee_id: null, employee_name: null }),
     LOG_ROW(4, 'reopen', { rate: 12000, owed: { UZS: 3000000, USD: 505 } }, null, { employee_id: null, employee_name: null }),
     LOG_ROW(3, 'payout', null, { id: 1, type: 'advance', amount: 100000, currency: 'UZS', account: 'cash' }),
     LOG_ROW(2, 'payout', null, { id: 2, type: 'salary', amount: 100, currency: 'USD', account: 'cash' }),
-    LOG_ROW(1, 'void', { id: 3, type: 'bonus', amount: 100000, currency: 'UZS', account: 'card' }, { reason: 'typo' }),
+    LOG_ROW(1, 'void', { id: 3, type: 'bonus', amount: 100000, currency: 'UZS', account: 'bank' }, { reason: 'typo' }),
   ],
   next_before_id: 1,
   employees: [{ id: 2, full_name: 'Test Finance' }, { id: 10, full_name: 'Test Okladov' }],
@@ -319,11 +324,20 @@ for (const code of ['en', 'uz']) {
     assert.ok(byAttr(root, 'data-inactive', '1'), 'не активный помечен');
     assert.ok(byAttr(root, 'data-total-note', 'USD'), 'итог без строк «нет курса»');
     assert.ok(byAttr(root, 'data-overpaid', 'UZS'), 'переплата');
+    // SALARY_DISPENSE_V1 — выплата из Банка подписана на языке экрана.
+    assert.ok(flat(textOf(byAttr(root, 'data-payout', '3'))).includes(' ' + STRINGS['Банк'][code] + ' '), 'Банк');
     fire(byAttr(root, 'data-view', 'history'), 'click'); await tick();
     assert.equal(all(root).filter((n) => n.attrs && n.attrs['data-log']).length, LOG.rows.length);
     assert.ok(byAttr(root, 'data-self', '1'), '«свою»');
     assert.ok(byAttr(root, 'data-more', '1'), '«Ещё»');
     assert.deepEqual(russianLeft(root), []);
+    // PAYROLL_F5 — суммы «Истории» с валютой, «сум» — на языке экрана.
+    const logText = (id) => flat(textOf(byAttr(root, 'data-log', String(id))));
+    const som = STRINGS['сум'][code];
+    assert.ok(logText(10).endsWith(STRINGS['Удержание'][code] + ': 0 → $50'), logText(10));
+    assert.ok(logText(9).includes(STRINGS['Оклад'][code] + ': 3 000 000 ' + som + ' → $500;'), logText(9));
+    assert.ok(logText(7).includes(STRINGS['Премия'][code] + ': 0 → 100 ' + som + ';'), logText(7));
+    assert.ok(logText(7).includes(STRINGS['Удержание'][code] + ': 0 → 50 ' + som + ';'), logText(7));
 
     root = await open();
     fire(byAttr(root, 'data-void', '1'), 'click');
@@ -368,7 +382,7 @@ for (const code of ['en', 'uz']) {
       ['payroll_fill', 'Месяц подтверждён — откройте его снова.', 'fill'],
       ['payroll_payout_create', 'Нужен курс доллара: укажите его.', null],
       ['payroll_payout_create', 'Курс — число от 1 000 до 100 000, до двух знаков после запятой.', null],
-      ['payroll_payout_create', 'Зарплату выплачивают из Кассы или с Карты.', null],
+      ['payroll_payout_create', 'Зарплату выплачивают из Кассы, с Карты или из Банка.', null],
       ['payroll_confirm', 'Начисления изменились после «Заполнить» — нажмите «Заполнить» и проверьте.', 'confirm'],
     ]) {
       replies[rpc] = { refuse: msg };

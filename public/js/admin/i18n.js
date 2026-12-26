@@ -338,7 +338,16 @@ export const SERVER_TEMPLATES = [
     // deposits.js
     'Вернуть можно только принятый депозит — этот в статусе «{s}».',
     'На балансе пациента только {n} — остальное уже ушло в оплату услуг. Вернуть больше остатка нельзя.',
+    // payroll.js — «Выдать зарплату» (SALARY_DISPENSE_V1): отказ строки пакета начинается с
+    // имени сотрудника, у неизвестного id — с номера строки; дальше — причина, сама отказ
+    // сервера (переводится, как отказ). Имя ({person}) — как пришло.
+    '«{person}»: {r}',
+    'Строка {n}: {r}',
 ];
+// SALARY_DISPENSE_V1 — слоты, чьё значение показывается как есть, даже если оно совпало с
+// ключом словаря: имя человека — не надпись (сотрудник «Финансист» остаётся «Финансист»).
+// person — «ФИО»: причина; names — имена в «Валюта оклада изменилась у: {names} …».
+const VERBATIM_SLOTS = new Set(['person', 'names']);
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 let compiledTemplates = null;
 function templates() {
@@ -355,6 +364,10 @@ function templates() {
 // Текст отказа сервера на языке экрана: точный ключ (как tr), иначе шаблон из
 // SERVER_TEMPLATES. Значение в слоте переводится, если оно само есть в словаре
 // (системная статья «Инкассация» → «Cash Collection»), иначе остаётся как есть.
+// SALARY_DISPENSE_V1 — значение слота переводится тем же serverText: причина в
+// «ФИО»: причина бывает и отказом со значением внутри. Слоты VERBATIM_SLOTS — как есть.
+// Значение короче текста (у шаблона есть знаки вне слотов — server-text.test.mjs); равное
+// всему тексту — только tr(), чтобы разбор не ходил по кругу.
 export function serverText(msg) {
     if (msg == null || msg === '') return msg;
     const s = String(msg);
@@ -363,7 +376,8 @@ export function serverText(msg) {
         const m = re.exec(s);
         if (!m) continue;
         const vars = Object.fromEntries(keys.map((k, i) => [k, m[i + 1]]));
-        return tr(t).replace(/\{(\w+)\}/g, (all, k) => (k in vars ? tr(vars[k]) : all));
+        const inner = (v) => (v === s ? tr(v) : serverText(v));
+        return tr(t).replace(/\{(\w+)\}/g, (all, k) => (!(k in vars) ? all : VERBATIM_SLOTS.has(k) ? vars[k] : inner(vars[k])));
     }
     return s;
 }

@@ -8,7 +8,7 @@ import { openDb } from '../../db/connection.js';
 import { migrate } from '../../db/migrate.js';
 import { insertEntry, ruDay } from '../finance/ledger.js';
 import { finReport } from './finance-reports.js';
-import { payrollMonthGet } from './payroll.js';
+import { payrollMonthGet, payrollPayoutCreate } from './payroll.js';
 import { finShiftReconcile, finShiftsList } from './finance-shifts.js';
 import { ensureOpenShift, closeCashShift } from './cashier.js';
 import { finBalances } from './finance.js';
@@ -535,6 +535,24 @@ test('payroll: «Выплачено» в итоге — по курсам вып
   const cf = run(db, { kind: 'cashflow', from: '2026-12-01', to: '2026-12-31' });
   assert.equal(pr.total[3], 210 * 12000);
   assert.equal(pr.total[3], rowOf(cf, 'Заработная плата').at(-1));
+  db.close();
+});
+
+// SALARY_DISPENSE_V1 — выплата зарплаты из Банка (путь «+ Выплата»): в «Движении
+// денег» — в колонке «Банк: расход», в «Расходах» — «Из банка», в «Остатках денег» —
+// расход Банка, в отчёте «Зарплата» — в «Выплачено» сотрудника, как из Кассы и с Карты.
+test('payroll: выплата из Банка — Банк в движении денег, расходах и остатках; «Выплачено» в отчёте «Зарплата»', () => {
+  const db = base();
+  payrollPayoutCreate(db, { employee_id: 5, month: '2026-12', type: 'salary', account: 'bank', currency: 'UZS',
+    amount: 300000, day: '2026-12-08' }, FIN);
+  const cf = run(db, { kind: 'cashflow', ...PERIOD });
+  assert.deepEqual(rowOf(cf, 'Заработная плата'), ['Заработная плата', 0, 0, 0, 0, 0, 0, 0, 300000, 0, 300000]);
+  const ex = run(db, { kind: 'expenses', ...PERIOD });
+  assert.deepEqual(rowOf(ex, 'Заработная плата'), ['Заработная плата', 0, 0, 300000, 300000]);
+  assert.deepEqual(rowOf(run(db, { kind: 'balances', ...PERIOD }), 'Банк'), ['Банк', 0, 0, 300000, -300000]);
+  const pr = run(db, { kind: 'payroll', month: '2026-12' });
+  assert.deepEqual(rowOf(pr, 'Тестов Врач'), ['Тестов Врач', 'сум', 0, 300000, -300000]);
+  assert.equal(pr.total[3], 300000);
   db.close();
 });
 

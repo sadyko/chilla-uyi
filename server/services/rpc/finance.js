@@ -12,7 +12,7 @@ import { today } from '../domain/day.js';
 import { rateFor } from './fx-rates.js';
 import {
   RpcError, requireFin, requireStart, getStartDay, isDay, ruDay, round2, MAX_MONEY, MAX_USD,
-  ACCOUNTS, CURRENCIES, KINDS, checkDay, insertEntry, voidEntries,
+  ACCOUNTS, CURRENCIES, KINDS, checkDay, insertEntry, voidEntries, DryRun, withDryRun,
 } from '../finance/ledger.js';
 import { unreconciledShifts } from './finance-shifts.js';   // FIN_SHIFT_V1 — одно правило ожидаемого смены
 import { parseRate, formatRate, RATE_MIN, RATE_MAX } from '../../../public/js/shared/fx.js';
@@ -440,8 +440,26 @@ function transferLegs(db, a, day) {
   };
 }
 
-// dry_run: та же проверка и та же запись — и откат.
-class DryRun extends Error { constructor(result) { super('dry run'); this.result = result; } }
+/**
+ * Проверки записанных строк. negative — места, из которых деньги ушли и оставили
+ * их ниже нуля, каждое один раз (§4: приход в место, которое уже в минусе, — не
+ * повод). implied_rate и rate_warning — у обмена валют, иначе null.
+ * SALARY_DISPENSE_V1 — ими же проверяет «Выдать зарплату» (payroll.js): ответ
+ * проверки у них один, и экран «Операций» читает его одинаково.
+ */
+export function entryChecks(db, entries, implied = null, rateWarning = null) {
+  const seen = new Set();
+  const negative = [];
+  for (const e of entries) {
+    if (e.direction !== 'out') continue;
+    const k = e.account + '/' + e.currency;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const balance = balanceOf(db, e.account, e.currency);
+    if (balance < 0) negative.push({ account: e.account, currency: e.currency, balance });
+  }
+  return { negative, implied_rate: implied, rate_warning: rateWarning };
+}
 
 /**
  * «+ Приход» / «+ Расход» / «⇄ Перевод». Остаток места может уйти в минус —
@@ -482,28 +500,11 @@ export function finEntryCreate(db, args, user) {
       }, user)];
     }
     const entries = ids.map((id) => entryById(db, id));
-    const seen = new Set();
-    const negative = [];
-    for (const e of entries) {
-      // §4: предупреждать, только когда деньги уходят из места и оставляют его
-      // ниже нуля; приход в место, которое уже в минусе, — не повод.
-      if (e.direction !== 'out') continue;
-      const k = e.account + '/' + e.currency;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      const balance = balanceOf(db, e.account, e.currency);
-      if (balance < 0) negative.push({ account: e.account, currency: e.currency, balance });
-    }
-    const checks = { negative, implied_rate: implied, rate_warning: rateWarning };
-    if (a.dry_run === true) throw new DryRun({ dry_run: true, ...checks });
+    const checks = entryChecks(db, entries, implied, rateWarning);
+    if (a.dry_run === true) throw new DryRun(checks);
     return { entries, ...checks };
   });
-  try {
-    return run();
-  } catch (e) {
-    if (e instanceof DryRun) return e.result;
-    throw e;
-  }
+  return withDryRun(run);
 }
 
 /**

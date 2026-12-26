@@ -137,7 +137,8 @@ test('блок FIN_LEDGER_V1 — перед закрывающей скобко�
 // Ключ — ровно та строка, что стоит в коде.
 test('новые надписи стоят в коде буква в букву', () => {
   const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
-  const ops = read('public/js/admin/views/finance-ops.js');
+  // SALARY_DISPENSE_V1 — помощники окон «Операций» (места, деньги, dry_run) переехали в finance-shared.js.
+  const ops = read('public/js/admin/views/finance-ops.js') + read('public/js/admin/views/finance-shared.js');
   const hub = read('public/js/admin/views/finance.js');
   const server = read('server/services/rpc/finance.js') + read('server/services/finance/ledger.js');
   for (const s of UI) {
@@ -343,6 +344,12 @@ test('en: «Операции» пустые и с отказом сервера'
   const empty = mkEl('div');
   await renderFinOps(empty);
   assert.deepEqual(russianLeft(empty), []);
+  // FIN_F3 — до даты начала списка не просят: подсказка та же, что прислал бы сервер.
+  replies.fin_settings_get = { ...replies.fin_settings_get, start_day: null };
+  const nostart = mkEl('div');
+  await renderFinOps(nostart);
+  assert.equal(flat(textOf(nostart)), 'First set the start date on the «Balances» tab.');
+  base();
   replies.fin_entries_list = { refuse: 'Сначала задайте дату начала на вкладке «Остатки денег».' };
   const refused = mkEl('div');
   await renderFinOps(refused);

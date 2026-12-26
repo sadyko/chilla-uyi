@@ -32,12 +32,15 @@
 // сделал, в той же транзакции. Финансист ведёт и свою зарплату: журнал это видит.
 //
 // Выплата — операция fin_entries (kind 'payout') со статьёй Аванс / Заработная
-// плата / Поощрение, месяцем и сотрудником. «Выплачено» — выплаты с этим
-// payroll_month в валюте оклада; выплата в другой валюте переводится по курсу,
-// записанному на ней самой.
+// плата / Поощрение, месяцем и сотрудником; из Кассы, с Карты или из Банка.
+// «Выплачено» — выплаты с этим payroll_month в валюте оклада; выплата в другой
+// валюте переводится по курсу, записанному на ней самой. «Выдать зарплату» в
+// «Операциях» (SALARY_DISPENSE_V1) — те же выплаты нескольким сотрудникам разом,
+// тем же путём (payoutPath).
 
 import {
   RpcError, requireFin, requireStart, checkDay, categoryIdByCode, insertEntry, round2, MAX_MONEY, CURRENCIES, getStartDay,
+  DryRun, withDryRun,
 } from '../finance/ledger.js';
 import { SALARY_TYPES, SALARY_CURRENCIES, parseKpiLinks, readKpiLinks, hasServiceKpi } from '../finance/salary-terms.js';
 import { salaryTerms, sameJson, writePayrollLog } from '../finance/payroll-log.js';
@@ -45,6 +48,7 @@ import { today } from '../domain/day.js';
 import { rateFor } from './fx-rates.js';
 import { doctorSalaryDetail, runReport } from './reports.js';
 import { salesKpiReport } from './sales-kpi.js';
+import { entryChecks } from './finance.js';   // SALARY_DISPENSE_V1 — проверка «Операций»
 import { parseRate } from '../../../public/js/shared/fx.js';
 
 export { RpcError };
@@ -387,7 +391,10 @@ export function payrollLineSave(db, args, user) {
   if (a.deduction !== undefined) set.deduction = moneyArg(a.deduction);
   if (a.note !== undefined) set.note = noteArg(a.note);
   const keys = Object.keys(set);
-  const manual = (l) => ({ bonus: l.bonus, deduction: l.deduction, note: l.note });
+  // PAYROLL_F5 — с валютой строки: Премия и Удержание вписаны в ней, а строка может
+  // потом сменить валюту («Заполнить» после смены оклада) — запись должна помнить свою.
+  // Здесь валюта не меняется, до и после она одна: правки без перемен строки не пишут.
+  const manual = (l) => ({ bonus: l.bonus, deduction: l.deduction, note: l.note, currency: l.currency });
   if (keys.length) {
     db.transaction(() => {
       db.prepare(`UPDATE payroll_lines SET ${keys.map((k) => `${k} = @${k}`).join(', ')} WHERE id = @id`).run({ ...set, id: line.id });
@@ -469,47 +476,194 @@ const employeeOf = (db, v) => {
   return u;
 };
 
+// SALARY_DISPENSE_V1 — Банк тоже (решение владельца 2026-12-24).
+const PAYOUT_ACCOUNTS = ['cash', 'card', 'bank'];
+
+/**
+ * SALARY_DISPENSE_V1 — путь выплаты, один для «+ Выплата» (payroll_payout_create)
+ * и «Выдать зарплату» (payroll_payouts_create): правила не копируются.
+ * Проверяет общие поля — месяц, вид, примечание, место, валюта, день, курс
+ * (вписанный или курс дня) — и отдаёт { month, currency, pay }. pay(emp, amount)
+ * — одна выплата сотруднику: нужен ли курс — по его валюте оклада, строка
+ * fin_entries, запись журнала; только внутри транзакции вызывающего. Возвращает
+ * записанную строку. Порядок отказов у одной выплаты — прежний: нужен курс,
+ * доллары не из Кассы, сумма.
+ */
+function payoutPath(db, a, user) {
+  const month = monthArg(db, a.month);
+  const code = typeof a.type === 'string' && Object.hasOwn(PAYOUT_CODES, a.type) ? PAYOUT_CODES[a.type] : null;
+  if (!code) throw new RpcError('Тип выплаты — аванс, заработная плата или поощрение.', 400);
+  const note = noteArg(a.note);
+  if (!PAYOUT_ACCOUNTS.includes(a.account)) throw new RpcError('Зарплату выплачивают из Кассы, с Карты или из Банка.', 400);
+  const currency = a.currency == null || a.currency === '' ? 'UZS' : a.currency;
+  if (!CURRENCIES.includes(currency)) throw new RpcError('Неизвестная валюта: ' + currency, 400);
+  const day = checkDay(db, a.day);
+  const typed = a.rate !== undefined && a.rate !== null && a.rate !== '';
+  const rate = typed ? parseRate(a.rate) : (rateFor(db, day)?.buy ?? null);
+  if (typed && rate === null) throw new RpcError('Курс — число от 1 000 до 100 000, до двух знаков после запятой.', 400);
+  // §4: курс обязателен у долларов. Доллары — только из Кассы: это правило строки
+  // (insertEntry держит его и дальше), но оба зависят лишь от общих полей — и
+  // проверяются здесь, до первой строки: отказ «Выдать зарплату» не должен
+  // называть сотрудника, он не про него.
+  if (rate == null && currency === 'USD') throw new RpcError('Нужен курс доллара: укажите его.', 400);
+  if (currency === 'USD' && a.account !== 'cash') throw new RpcError('Доллары бывают только в Кассе.', 400);
+  const categoryId = categoryIdByCode(db, code);
+
+  const pay = (emp, amount) => {
+    if (!db.inTransaction) throw new Error('payoutPath.pay — только внутри транзакции');
+    // Валюта оклада — строки месяца, если месяц заполнен, иначе карточки.
+    const line = db.prepare('SELECT currency FROM payroll_lines WHERE month = ? AND employee_id = ?').get(month, emp.id);
+    const salaryCur = line ? line.currency : (emp.salary_currency || 'UZS');
+    // §4: и у выплаты не в валюте оклада — это уже про сотрудника.
+    if (rate == null && currency !== salaryCur) throw new RpcError('Нужен курс доллара: укажите его.', 400);
+    const id = insertEntry(db, {
+      day, account: a.account, currency, direction: 'out', amount: amountArg(amount), rate,
+      kind: 'payout', category_id: categoryId, employee_id: emp.id, payroll_month: month, note,
+    }, user);
+    const e = db.prepare('SELECT id, direction, amount, currency, account FROM fin_entries WHERE id = ?').get(id);
+    writePayrollLog(db, user, { employee_id: emp.id, month, action: 'payout',
+      after: { id, type: a.type, amount: e.amount, currency: e.currency, account: e.account } });
+    return e;
+  };
+  return { month, currency, pay };
+}
+
 export function payrollPayoutCreate(db, args, user) {
   requireFin(user);
   const a = args || {};
   requireStart(db);
   const emp = employeeOf(db, a.employee_id);
-  const m = monthArg(db, a.month);
-  const code = typeof a.type === 'string' && Object.hasOwn(PAYOUT_CODES, a.type) ? PAYOUT_CODES[a.type] : null;
-  if (!code) throw new RpcError('Тип выплаты — аванс, заработная плата или поощрение.', 400);
-  const note = noteArg(a.note);
-  if (a.account !== 'cash' && a.account !== 'card') throw new RpcError('Зарплату выплачивают из Кассы или с Карты.', 400);
-  const currency = a.currency == null || a.currency === '' ? 'UZS' : a.currency;
-  if (!CURRENCIES.includes(currency)) throw new RpcError('Неизвестная валюта: ' + currency, 400);
-  const day = checkDay(db, a.day);
+  const path = payoutPath(db, a, user);
+  const e = db.transaction(() => path.pay(emp, a.amount))();
+  return { id: e.id, month: path.month };
+}
 
-  // Валюта оклада — строки месяца, если месяц заполнен, иначе карточки.
-  const line = db.prepare('SELECT currency FROM payroll_lines WHERE month = ? AND employee_id = ?').get(m, emp.id);
-  const salaryCur = line ? line.currency : (emp.salary_currency || 'UZS');
-  let rate;
-  if (a.rate !== undefined && a.rate !== null && a.rate !== '') {
-    rate = parseRate(a.rate);
-    if (rate === null) throw new RpcError('Курс — число от 1 000 до 100 000, до двух знаков после запятой.', 400);
-  } else {
-    const r = rateFor(db, day);
-    rate = r ? r.buy : null;
-  }
-  // §4: курс обязателен у долларов и у выплаты не в валюте оклада.
-  if (rate == null && (currency === 'USD' || currency !== salaryCur)) {
-    throw new RpcError('Нужен курс доллара: укажите его.', 400);
-  }
+// ---- «Выдать зарплату» (SALARY_DISPENSE_V1) ------------------------------------------------
 
-  const id = db.transaction(() => {
-    const entryId = insertEntry(db, {
-      day, account: a.account, currency, direction: 'out', amount: amountArg(a.amount), rate,
-      kind: 'payout', category_id: categoryIdByCode(db, code), employee_id: emp.id, payroll_month: m, note,
-    }, user);
-    const e = db.prepare('SELECT amount, currency, account FROM fin_entries WHERE id = ?').get(entryId);
-    writePayrollLog(db, user, { employee_id: emp.id, month: m, action: 'payout',
-      after: { id: entryId, type: a.type, amount: e.amount, currency: e.currency, account: e.account } });
-    return entryId;
-  })();
-  return { id, month: m };
+// Число 200 стоит и в тексте отказа буквой, нарочно: текст — ключ перевода
+// (i18n-strings.js), ключ из шаблонной строки словарь бы не нашёл. Меняя одно — меняйте и другое.
+const BATCH_MAX = 200;
+
+/** Отказ строки пакета — «кто: причина», с тем же статусом; ошибка программы — как есть. */
+const refusedFor = (who, e) => (e instanceof RpcError ? new RpcError(`${who}: ${e.message}`, e.status) : e);
+
+// SALARY_DISPENSE_V1 — номер запроса «Выплатить» (request_id). Ответ потерялся (связь
+// оборвалась после записи) — окно шлёт те же выплаты с тем же номером, и сервер отдаёт
+// записанный ответ, ничего не записывая второй раз. Помнит только удачные записи,
+// последние 500 и не дольше часа, в памяти процесса: перезапуск сервера их забывает.
+// Своя память у каждой базы (в тестах их много; у сервера одна). Номер помнится за тем,
+// кто его прислал (ключ «id человека:номер»): чужой такой же номер — новый запрос и не
+// затирает запомненное. И за теми полями, с которыми пришёл: тот же номер с другими
+// полями — 409, ничего не записано.
+const REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
+const REQUEST_MAX = 500;
+const REQUEST_TTL_MS = 60 * 60 * 1000;
+const doneRequests = new WeakMap();   // db → Map(«user:request_id» → { at, args, result })
+
+/** JSON с ключами по алфавиту, без undefined: те же поля в другом порядке — та же строка. */
+function stableJson(v) {
+  const norm = (x) => {
+    if (Array.isArray(x)) return x.map(norm);
+    if (x && typeof x === 'object') {
+      return Object.fromEntries(Object.keys(x).sort().filter((k) => x[k] !== undefined).map((k) => [k, norm(x[k])]));
+    }
+    return x;
+  };
+  return JSON.stringify(norm(v));
+}
+/** Отпечаток выплат запроса: все поля, кроме самого номера и dry_run. */
+const requestArgsOf = (a) => stableJson({ ...a, request_id: undefined, dry_run: undefined });
+
+/** Необязательный номер запроса: нет (undefined/null) — null; иначе 8–100 знаков [A-Za-z0-9_-]. */
+function requestIdArg(v) {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'string' || !REQUEST_ID.test(v)) throw new RpcError('Неверный номер запроса.', 400);
+  return v;
+}
+
+/** Память номеров этой базы, без устаревших (старше часа). Map хранит порядок записи. */
+function requestsOf(db) {
+  let done = doneRequests.get(db);
+  if (!done) { done = new Map(); doneRequests.set(db, done); }
+  const old = Date.now() - REQUEST_TTL_MS;
+  for (const [id, x] of done) { if (x.at > old) break; done.delete(id); }
+  return done;
+}
+
+function rememberRequest(db, key, args, result) {
+  const done = requestsOf(db);
+  done.delete(key);
+  done.set(key, { at: Date.now(), args, result: structuredClone(result) });
+  while (done.size > REQUEST_MAX) done.delete(done.keys().next().value);
+}
+
+/**
+ * «Финансы → Операции → Выдать зарплату»: выплаты нескольким сотрудникам разом.
+ * Общие вид, место, валюта, месяц, день, курс и примечание; у каждого своя сумма:
+ * rows = [{ employee_id, amount }], от 1 до 200. Каждая выплата — путём «+ Выплата»
+ * (payoutPath) со своей записью журнала. Всё или ничего: одна транзакция, отказ
+ * любой строки откатывает все и начинается с имени — «ФИО»: причина (у
+ * неизвестного id имени нет — «Строка N: …»). Отказ общего поля — без имени: он
+ * не про строку. Поощрение — только во вкладке «Зарплата» (решение владельца).
+ * Ответ — { ids, month, count, total, currency, negative }; negative — места,
+ * ушедшие в минус, как у fin_entry_create (finance.js entryChecks). dry_run: true
+ * — всё записать, проверить и откатить; ответ — ответ проверки fin_entry_create.
+ * request_id (SALARY_DISPENSE_V1, необязательный) — номер запроса: тот же номер с теми
+ * же полями ещё раз — тот же ответ без новой записи; с другими полями — 409 (см.
+ * requestIdArg). Проверке (dry_run) номер не нужен: она ничего не пишет и не запоминается.
+ */
+export function payrollPayoutsCreate(db, args, user) {
+  requireFin(user);
+  const a = args || {};
+  const requestId = requestIdArg(a.request_id);
+  const dry = a.dry_run === true;
+  const requestKey = requestId && !dry ? `${user.id}:${requestId}` : null;
+  const requestArgs = requestKey ? requestArgsOf(a) : null;
+  if (requestKey) {
+    const done = requestsOf(db).get(requestKey);
+    if (done) {
+      if (done.args !== requestArgs) throw new RpcError('Неверный номер запроса.', 409);
+      return structuredClone(done.result);
+    }
+  }
+  requireStart(db);
+  if (a.type === 'bonus') throw new RpcError('Поощрение выплачивают только на вкладке «Зарплата».', 400);
+  const rows = Array.isArray(a.rows) ? a.rows : [];
+  if (!rows.length) throw new RpcError('Выберите хотя бы одного сотрудника.', 400);
+  if (rows.length > BATCH_MAX) throw new RpcError('За один раз — не больше 200 сотрудников.', 400);
+  const path = payoutPath(db, a, user);
+
+  const run = db.transaction(() => {
+    const seen = new Set();
+    const entries = [];
+    rows.forEach((r, i) => {
+      const row = r && typeof r === 'object' ? r : {};
+      let emp;
+      try { emp = employeeOf(db, row.employee_id); } catch (e) { throw refusedFor(`Строка ${i + 1}`, e); }
+      const who = emp.full_name ? `«${emp.full_name}»` : `Строка ${i + 1}`;
+      try {
+        // Дважды один человек — почти наверняка ошибка выбора, а не две выплаты.
+        if (seen.has(emp.id)) throw new RpcError('Сотрудник в списке дважды.', 400);
+        seen.add(emp.id);
+        entries.push(path.pay(emp, row.amount));
+      } catch (e) { throw refusedFor(who, e); }
+    });
+    const checks = entryChecks(db, entries);
+    if (a.dry_run === true) throw new DryRun(checks);
+    return {
+      ids: entries.map((e) => e.id), month: path.month, count: entries.length,
+      total: entries.reduce((s, e) => round2(s + e.amount), 0), currency: path.currency,
+      negative: checks.negative,
+    };
+  });
+  const result = withDryRun(run);
+  // Выплаты уже записаны (транзакция закрыта): сбой памяти номеров не должен сделать из удачи
+  // отказ — окно отпустило бы номер, и попытка с новым номером заплатила бы второй раз.
+  if (requestKey) {
+    try { rememberRequest(db, requestKey, requestArgs, result); }
+    catch (e) { console.error('[payroll_payouts_create] номер запроса не запомнен:', e && e.message); }
+  }
+  return result;
 }
 
 // ---- «Условия» ---------------------------------------------------------------------------
@@ -580,7 +734,11 @@ function optId(v) {
 /**
  * Журнал зарплаты, новые сверху, по 200: { rows, next_before_id, employees }.
  * employee_id — только о ком; before_id — следующая страница («Ещё»).
- * self — человек менял свою зарплату.
+ * self — человек менял свою зарплату. line_currency (PAYROLL_F5) — валюта строки
+ * этого сотрудника за месяц записи (payroll_lines), null — строки нет: правки
+ * строки до 1.3.2 писали премию и удержание без валюты, «История» показывает их
+ * в ней (новые записи несут свою — before.currency / after.currency). Это валюта
+ * строки сейчас: сменили её потом — старая запись покажет новую.
  */
 export function payrollLogList(db, args, user) {
   requireFin(user);
@@ -589,10 +747,11 @@ export function payrollLogList(db, args, user) {
   const before = optId(a.before_id);
   const got = db.prepare(`
     SELECT l.id, l.at, l.user_id, u.full_name AS user_name, l.employee_id, e.full_name AS employee_name,
-           l.month, l.action, l.before_json, l.after_json
+           l.month, l.action, l.before_json, l.after_json, pl.currency AS line_currency
       FROM payroll_log l
       LEFT JOIN users u ON u.id = l.user_id
       LEFT JOIN users e ON e.id = l.employee_id
+      LEFT JOIN payroll_lines pl ON pl.month = l.month AND pl.employee_id = l.employee_id
      WHERE (@emp IS NULL OR l.employee_id = @emp) AND (@before IS NULL OR l.id < @before)
      ORDER BY l.id DESC
      LIMIT ${LOG_PAGE + 1}
@@ -608,6 +767,7 @@ export function payrollLogList(db, args, user) {
       employee_id: r.employee_id, employee_name: r.employee_name || null, month: r.month, action: r.action,
       before: parse(r.before_json), after: parse(r.after_json),
       self: r.user_id != null && r.user_id === r.employee_id,
+      line_currency: r.line_currency || null,
     })),
     next_before_id: got.length > LOG_PAGE ? page[page.length - 1].id : null,
     employees,
